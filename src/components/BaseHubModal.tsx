@@ -1,0 +1,1837 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Database,
+  Lock,
+  Play,
+  RotateCcw,
+  Shield,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+  Swords,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  ARMOR_CATALOG,
+  BODY_CLASS_BASE,
+  getAllEffectiveArmors,
+  getAllEffectiveWeapons,
+  getArmorById,
+  getResearchBonusPct,
+  getSpecialById,
+  getWeaponById,
+  SPECIAL_CATALOG,
+  STAGE_CATALOG,
+  TIER_DEFS,
+  WEAPON_ARCHETYPE_LIST,
+  WEAPON_CATALOG,
+} from '../game/catalog';
+import { getCustomMap } from '../game/editorStore';
+import { buildStagePreviewData, isStageUnlocked } from '../game/mapGen';
+import {
+  areOperatorsUnlocked,
+  getStageIntel,
+  REGION_DEFS,
+} from '../game/regions';
+import { TOUCH_PRESET_VALUES } from './TouchControls';
+import { WeaponIconSvg } from './WeaponIconSvg';
+import {
+  computeMaxHpFromProfile,
+  computeWeightStats,
+  switchProfileBodyClass,
+} from '../game/profile';
+import {
+  BodyClass,
+  DEFAULT_KEY_BINDINGS,
+  DEFAULT_TOUCH_CONFIG,
+  DIFFICULTY_PRESETS,
+  DifficultyKey,
+  GameConfig,
+  KeyBindings,
+  PlayerProfile,
+  TouchControlConfig,
+  TouchLayoutPreset,
+  TouchMode,
+} from '../game/types';
+
+type HubTab = 'home' | 'missions' | 'briefing' | 'equipment' | 'config';
+type EquipSubTab = 'weapon' | 'armor' | 'special';
+
+const StagePreviewCanvas: React.FC<{
+  stageId: number;
+  floorColor: string;
+  accentColor: string;
+}> = ({ stageId, floorColor, accentColor }) => {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const data = buildStagePreviewData(stageId);
+    const w = canvas.width;
+    const h = canvas.height;
+    const cellW = w / data.size;
+    const cellH = h / data.size;
+
+    ctx.fillStyle = floorColor;
+    ctx.fillRect(0, 0, w, h);
+
+    for (let y = 0; y < data.size; y++) {
+      for (let x = 0; x < data.size; x++) {
+        const v = data.cells[y * data.size + x];
+        if (v === 1) {
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(x * cellW, y * cellH, Math.ceil(cellW), Math.ceil(cellH));
+        } else if (v === 2) {
+          ctx.fillStyle = '#1d4ed8';
+          ctx.fillRect(x * cellW, y * cellH, Math.ceil(cellW), Math.ceil(cellH));
+        }
+      }
+    }
+
+    // Start marker (green)
+    ctx.fillStyle = '#059669';
+    ctx.beginPath();
+    ctx.arc(data.startPos.x * w, data.startPos.y * h, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Mid-boss marker (amber)
+    if (data.midBossPos) {
+      ctx.fillStyle = '#ea580c';
+      ctx.beginPath();
+      ctx.arc(data.midBossPos.x * w, data.midBossPos.y * h, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Boss marker (red)
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.arc(data.bossPos.x * w, data.bossPos.y * h, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, w - 2, h - 2);
+  }, [stageId, floorColor, accentColor]);
+
+  return (
+    <canvas
+      ref={ref}
+      width={260}
+      height={260}
+      className="h-52 w-52 sm:h-60 sm:w-60 rounded-lg bg-slate-100 shadow-inner shrink-0"
+    />
+  );
+};
+
+const KEY_LABELS: Array<{ key: keyof KeyBindings; label: string }> = [
+  { key: 'moveUp', label: '移動（上）' },
+  { key: 'moveDown', label: '移動（下）' },
+  { key: 'moveLeft', label: '移動（左）' },
+  { key: 'moveRight', label: '移動（右）' },
+  { key: 'attack', label: '攻撃（左クリック併用）' },
+  { key: 'switchWeapon', label: '武器切替（右クリック併用）' },
+  { key: 'snipeMode', label: 'スナイプモード切替（中クリック併用）' },
+  { key: 'special', label: '特殊兵装' },
+  { key: 'actionMove', label: '飛翔 / ダッシュ' },
+  { key: 'reload', label: 'リロード' },
+  { key: 'ammoBlue', label: '弾属性: 青（空+地上）' },
+  { key: 'ammoBlack', label: '弾属性: 黒（地上）' },
+  { key: 'ammoYellow', label: '弾属性: 黄（地中）' },
+  { key: 'toggleLayer', label: '地中出入口' },
+  { key: 'menu', label: 'メニュー' },
+];
+
+function formatKeyCode(code: string): string {
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code === 'Space') return 'Space';
+  if (code === 'ShiftLeft') return 'Shift (左)';
+  if (code === 'ShiftRight') return 'Shift (右)';
+  if (code === 'Escape') return 'Esc';
+  return code;
+}
+
+interface BaseHubModalProps {
+  profile: PlayerProfile;
+  config: GameConfig;
+  effectiveMultiplier: number;
+  isCreatorMode: boolean;
+  onUpdateProfile: (next: PlayerProfile) => void;
+  onUpdateConfig: (partial: Partial<GameConfig>) => void;
+  onStartMission: (stageId: number) => void;
+  onOpenSaveExport: () => void;
+  onOpenSaveImport: () => void;
+  onOpenCreatorMenu: () => void;
+  onReturnToTitle: () => void;
+}
+
+export const BaseHubModal: React.FC<BaseHubModalProps> = ({
+  profile,
+  config,
+  effectiveMultiplier,
+  isCreatorMode,
+  onUpdateProfile,
+  onUpdateConfig,
+  onStartMission,
+  onOpenSaveExport,
+  onOpenSaveImport,
+  onOpenCreatorMenu,
+  onReturnToTitle,
+}) => {
+  const [hubTab, setHubTab] = useState<HubTab>('home');
+  const [equipTab, setEquipTab] = useState<EquipSubTab>('weapon');
+  const [regionIndex, setRegionIndex] = useState(0); // 0..9 (10 regions x 10 stages)
+  const [selectedStageId, setSelectedStageId] = useState<number>(profile.selectedStageId || 1);
+  const [returnToBriefing, setReturnToBriefing] = useState(false);
+  const [lockedNotice, setLockedNotice] = useState('');
+  const [confirmSortieOpen, setConfirmSortieOpen] = useState(false);
+  const [rebindingKey, setRebindingKey] = useState<keyof KeyBindings | null>(null);
+  const [wArchFilter, setWArchFilter] = useState('all');
+  const [wTierFilter, setWTierFilter] = useState('all');
+  const [showOnlyOwned, setShowOnlyOwned] = useState(false);
+
+  const bypassStageLocks = isCreatorMode && Boolean(config.previewAllStages);
+
+  const handleBackNav = () => {
+    if (confirmSortieOpen) {
+      setConfirmSortieOpen(false);
+      return;
+    }
+    if (hubTab === 'briefing') {
+      setHubTab('missions');
+      return;
+    }
+    if (hubTab === 'equipment' && returnToBriefing) {
+      setReturnToBriefing(false);
+      setHubTab('briefing');
+      return;
+    }
+    setHubTab('home');
+  };
+
+  // Escape / Backspace steps back cleanly
+  useEffect(() => {
+    if (rebindingKey || hubTab === 'home') return;
+    const onNavKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleBackNav();
+      }
+    };
+    window.addEventListener('keydown', onNavKey);
+    return () => window.removeEventListener('keydown', onNavKey);
+  }, [hubTab, rebindingKey, confirmSortieOpen, returnToBriefing]);
+
+  useEffect(() => {
+    if (!rebindingKey) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape' && rebindingKey !== 'menu') {
+        setRebindingKey(null);
+        return;
+      }
+      onUpdateProfile({
+        ...profile,
+        keyBindings: {
+          ...profile.keyBindings,
+          [rebindingKey]: e.code,
+        },
+      });
+      setRebindingKey(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [rebindingKey, profile, onUpdateProfile]);
+
+  const classMeta = BODY_CLASS_BASE[profile.bodyClass];
+  const armor = getArmorById(profile.equippedArmorId);
+  const weightStats = computeWeightStats(profile);
+  const maxHp = computeMaxHpFromProfile(profile);
+  const special = profile.equippedSpecialId ? getSpecialById(profile.equippedSpecialId) : null;
+
+  // Only show weapon archetypes allowed by the currently selected body class
+  const allowedArchetypes = WEAPON_ARCHETYPE_LIST.filter((a) => {
+    const sample = WEAPON_CATALOG.find((w) => w.archetype === a.id);
+    return sample ? sample.allowedClasses.includes(profile.bodyClass) : false;
+  });
+
+  // Reset archetype filter if class change made it invalid
+  useEffect(() => {
+    if (wArchFilter !== 'all' && !allowedArchetypes.some((a) => a.id === wArchFilter)) {
+      setWArchFilter('all');
+    }
+  }, [profile.bodyClass, wArchFilter, allowedArchetypes]);
+
+  // Append weapon (duplicates allowed, NO slot cap — stack up to weight limit!)
+  const addWeaponEquip = (weaponId: string) => {
+    const def = getWeaponById(weaponId);
+    if (!def.allowedClasses.includes(profile.bodyClass)) return;
+    if (!profile.ownedWeapons[weaponId]) return;
+    onUpdateProfile({
+      ...profile,
+      equippedWeaponIds: [...profile.equippedWeaponIds, weaponId],
+    });
+  };
+
+  // Remove specific slot index from equipped loadout (keep at least 1)
+  const removeWeaponSlot = (slotIdx: number) => {
+    if (profile.equippedWeaponIds.length <= 1) return;
+    onUpdateProfile({
+      ...profile,
+      equippedWeaponIds: profile.equippedWeaponIds.filter((_, idx) => idx !== slotIdx),
+    });
+  };
+
+  // Remove last equipped occurrence of a weapon ID from table row
+  const removeOneWeaponById = (weaponId: string) => {
+    if (profile.equippedWeaponIds.length <= 1) return;
+    const idx = profile.equippedWeaponIds.lastIndexOf(weaponId);
+    if (idx < 0) return;
+    removeWeaponSlot(idx);
+  };
+
+  const classWeaponCount = getAllEffectiveWeapons().filter((w) =>
+    w.allowedClasses.includes(profile.bodyClass)
+  ).length;
+  const classArmorCount = getAllEffectiveArmors().filter(
+    (a) => a.bodyClass === profile.bodyClass
+  ).length;
+  const classSpecialCount = SPECIAL_CATALOG.filter((s) =>
+    s.allowedClasses.includes(profile.bodyClass)
+  ).length;
+
+  const touchCfg: TouchControlConfig = {
+    ...DEFAULT_TOUCH_CONFIG,
+    ...(config.touchControls || profile.touchControls || {}),
+  };
+
+  const updateTouchCfg = (partial: Partial<TouchControlConfig>) => {
+    const next: TouchControlConfig = {
+      ...touchCfg,
+      ...partial,
+    };
+    onUpdateConfig({ touchControls: next });
+    onUpdateProfile({ ...profile, touchControls: next });
+  };
+
+  const handleUnlockAllForTest = () => {
+    const ownedWeapons: Record<string, number> = { ...profile.ownedWeapons };
+    const ownedArmors: Record<string, number> = { ...profile.ownedArmors };
+    const ownedSpecials: Record<string, number> = { ...profile.ownedSpecials };
+    for (const w of WEAPON_CATALOG) ownedWeapons[w.id] = Math.max(1, ownedWeapons[w.id] || 0);
+    for (const a of ARMOR_CATALOG) ownedArmors[a.id] = Math.max(1, ownedArmors[a.id] || 0);
+    for (const s of SPECIAL_CATALOG) ownedSpecials[s.id] = Math.max(1, ownedSpecials[s.id] || 0);
+    onUpdateProfile({ ...profile, ownedWeapons, ownedArmors, ownedSpecials });
+  };
+
+  const handleAddResearchForTest = () => {
+    const ownedWeapons = { ...profile.ownedWeapons };
+    for (const wid of profile.equippedWeaponIds) {
+      ownedWeapons[wid] = (ownedWeapons[wid] || 1) + 50;
+    }
+    const ownedArmors = {
+      ...profile.ownedArmors,
+      [profile.equippedArmorId]: (profile.ownedArmors[profile.equippedArmorId] || 1) + 50,
+    };
+    const ownedSpecials = { ...profile.ownedSpecials };
+    if (profile.equippedSpecialId) {
+      ownedSpecials[profile.equippedSpecialId] = (ownedSpecials[profile.equippedSpecialId] || 1) + 50;
+    }
+    onUpdateProfile({ ...profile, ownedWeapons, ownedArmors, ownedSpecials });
+  };
+
+  const activeRegion = REGION_DEFS[regionIndex] || REGION_DEFS[0];
+  const stageSlice = STAGE_CATALOG.slice(activeRegion.startStage - 1, activeRegion.endStage);
+  const selectedIntel = getStageIntel(selectedStageId);
+  const operatorsUnlocked = areOperatorsUnlocked(profile.clearedStageIds, config.previewOperators);
+  const weightPct = Math.min(100, Math.round((weightStats.totalWeight / Math.max(1, weightStats.weightLimit)) * 100));
+
+  return (
+    <div className="flex h-full w-full flex-col bg-slate-50 text-slate-900 overflow-hidden">
+      {/* Hub Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-300 bg-white px-3 sm:px-5 py-2.5 sm:py-3 shrink-0">
+        <div className="flex flex-wrap items-baseline gap-3">
+          <h1 className="text-base font-bold tracking-tight text-slate-900">
+            単身勇者（仮） — 拠点
+          </h1>
+          <span className="font-mono text-xs text-slate-600 tabular-nums">
+            {classMeta.label} · HP {maxHp}
+            {profile.bodyClass === 'witch' ? ' · MP 500' : ''}
+            {profile.bodyClass === 'thief' ? ' · ST 100' : ''}
+            {' · '}
+            重量 {weightStats.totalWeight}/{weightStats.weightLimit}
+            {weightStats.overweightRatio > 0 && (
+              <span className="ml-1.5 font-semibold text-red-700">
+                (超過 速度-{Math.round((1 - weightStats.speedMultiplierFromWeight) * 100)}%)
+              </span>
+            )}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenSaveExport}
+            className="inline-flex items-center gap-1.5 rounded-md border border-blue-600 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+          >
+            <Database className="h-3.5 w-3.5" />
+            セーブ
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSaveImport}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            ロード
+          </button>
+          {isCreatorMode && (
+            <button
+              type="button"
+              onClick={onOpenCreatorMenu}
+              className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+            >
+              制作者 / Code.gs
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onReturnToTitle}
+            className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+          >
+            タイトルへ
+          </button>
+        </div>
+      </header>
+
+      {/* Sub-screen Back Bar (only shown inside detail screens) */}
+      {hubTab !== 'home' && (
+        <nav className="flex items-center justify-between border-b border-slate-200 bg-white px-3 sm:px-5 py-2 shrink-0">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleBackNav}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {hubTab === 'briefing'
+                ? 'ステージ選択に戻る'
+                : hubTab === 'equipment' && returnToBriefing
+                ? 'マップ説明へ戻る'
+                : '戻る (Esc / Backspace)'}
+            </button>
+            <span className="text-sm font-bold text-slate-900">
+              {hubTab === 'missions'
+                ? 'ミッション選択'
+                : hubTab === 'briefing'
+                ? `出撃ブリーフィング (#${selectedStageId})`
+                : hubTab === 'equipment'
+                ? '装備（武器・体・特殊）'
+                : 'コンフィグ（操作・環境設定）'}
+            </span>
+          </div>
+          <div className="hidden sm:flex items-center gap-1 text-xs">
+            {(
+              [
+                { id: 'missions', label: 'ミッション' },
+                { id: 'equipment', label: '装備' },
+                { id: 'config', label: 'コンフィグ' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setReturnToBriefing(false);
+                  setHubTab(t.id);
+                }}
+                className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                  hubTab === t.id || (t.id === 'missions' && hubTab === 'briefing')
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </nav>
+      )}
+
+      {/* Content */}
+      <main className="sheet-scroll flex-1 overflow-y-auto px-3 sm:px-5 py-4 sm:py-5">
+        {hubTab === 'home' ? (
+          <div className="mx-auto flex h-full max-w-4xl flex-col justify-center gap-5 py-6">
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => setHubTab('missions')}
+                className="group flex min-h-[220px] flex-col items-center justify-center gap-4 rounded-xl border-2 border-slate-300 bg-white p-6 text-center shadow-sm transition-all hover:border-blue-600 hover:bg-blue-50/40 hover:shadow-md"
+              >
+                <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-slate-900 text-white transition-transform group-hover:scale-105">
+                  <Swords className="h-8 w-8" />
+                </div>
+                <div>
+                  <div className="text-xl font-bold text-slate-900">ミッション</div>
+                  <div className="mt-1 text-xs text-slate-500">
+                    全100ステージ · 難易度 {config.difficultyKey} ({effectiveMultiplier}×)
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHubTab('equipment')}
+                className="group flex min-h-[220px] flex-col items-center justify-center gap-4 rounded-xl border-2 border-slate-300 bg-white p-6 text-center shadow-sm transition-all hover:border-blue-600 hover:bg-blue-50/40 hover:shadow-md"
+              >
+                <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-blue-600 text-white transition-transform group-hover:scale-105">
+                  <Shield className="h-8 w-8" />
+                </div>
+                <div>
+                  <div className="text-xl font-bold text-slate-900">装備</div>
+                  <div className="mt-1 text-xs text-slate-500">
+                    {classMeta.label} · 武器 {profile.equippedWeaponIds.length}本 · 重量 {weightStats.totalWeight}/{weightStats.weightLimit}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHubTab('config')}
+                className="group flex min-h-[220px] flex-col items-center justify-center gap-4 rounded-xl border-2 border-slate-300 bg-white p-6 text-center shadow-sm transition-all hover:border-blue-600 hover:bg-blue-50/40 hover:shadow-md"
+              >
+                <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-slate-700 text-white transition-transform group-hover:scale-105">
+                  <SlidersHorizontal className="h-8 w-8" />
+                </div>
+                <div>
+                  <div className="text-xl font-bold text-slate-900">コンフィグ</div>
+                  <div className="mt-1 text-xs text-slate-500">
+                    操作キー割り当て・環境設定
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+        ) : (
+        <div className="mx-auto max-w-6xl space-y-5">
+          {hubTab === 'missions' && (
+            <div className="space-y-5">
+              {/* Difficulty */}
+              <section className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      出撃難易度（敵HP・攻撃力・ドロップレア度に連動）
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      一般敵はレア度減衰80%・中ボス30%・ボス0%（ボスは装備2個確定ドロップ）。撤退時の装備回収率は20%個別抽選。
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                    現在 {config.difficultyKey} ({effectiveMultiplier}×)
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
+                  {DIFFICULTY_PRESETS.map((preset) => {
+                    const active = config.difficultyKey === preset.key;
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig({ difficultyKey: preset.key as DifficultyKey })
+                        }
+                        className={`rounded-md border px-2 py-2 text-center transition-colors ${
+                          active
+                            ? 'border-blue-600 bg-blue-50 text-blue-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold whitespace-nowrap">{preset.label}</div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                          {preset.key === 'Shura' ? `${Math.max(32, config.shuraMultiplier)}×+` : `${preset.multiplier}×`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {config.difficultyKey === 'Shura' && (
+                  <div className="flex items-center gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+                    <span className="text-xs font-medium text-slate-700 whitespace-nowrap">修羅倍率 (32倍以上):</span>
+                    <input
+                      type="number"
+                      min={32}
+                      max={10000}
+                      value={Math.max(32, config.shuraMultiplier)}
+                      onChange={(e) =>
+                        onUpdateConfig({ shuraMultiplier: Math.max(32, Number(e.target.value) || 32) })
+                      }
+                      className="w-28 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-right tabular-nums"
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* Stage List (10 Regions x 10 Stages = 100 Stages) */}
+              <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      作戦地区選択（全10地区 × 10ステージ = 100ステージ）
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      解放済みのステージを選ぶと次の画面にマップ説明・装備変更・出撃確認が表示されます（前ミッションクリアで順次解放、難易度は制限なし）。
+                    </p>
+                  </div>
+                  <div className="text-xs font-medium text-slate-700">
+                    クリア済:{' '}
+                    <span className="font-mono font-bold text-slate-900">
+                      {profile.clearedStageIds.length}/100
+                    </span>
+                    <span className="mx-2 text-slate-300">|</span>
+                    オペレーター:{' '}
+                    <span className={operatorsUnlocked ? 'font-bold text-emerald-700' : 'text-slate-500'}>
+                      {operatorsUnlocked ? '2名体制' : '未解禁'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 10 Region Tabs */}
+                <div className="flex flex-wrap gap-1.5">
+                  {REGION_DEFS.map((reg, idx) => {
+                    const active = regionIndex === idx;
+                    const regCleared = profile.clearedStageIds.filter(
+                      (id) => id >= reg.startStage && id <= reg.endStage
+                    ).length;
+                    const regUnlocked = isStageUnlocked(reg.startStage, profile.clearedStageIds, bypassStageLocks);
+                    return (
+                      <button
+                        key={reg.id}
+                        type="button"
+                        onClick={() => {
+                          setRegionIndex(idx);
+                          setLockedNotice('');
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                          active
+                            ? 'border-slate-900 bg-slate-900 text-white font-semibold'
+                            : regUnlocked
+                            ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            : 'border-slate-200 bg-slate-100/70 text-slate-400 hover:bg-slate-100'
+                        }`}
+                      >
+                        {!regUnlocked && <Lock className="h-3 w-3 shrink-0" />}
+                        <span className="font-mono opacity-75">D{reg.id}</span>
+                        <span>{reg.themeLabel}</span>
+                        <span className="font-mono text-[10px] opacity-75">({regCleared}/10)</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Region Theme Banner */}
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: activeRegion.palette.floor,
+                    borderColor: activeRegion.palette.accent,
+                  }}
+                >
+                  <div className="font-semibold text-slate-900">
+                    {activeRegion.name}
+                    <span className="ml-2 font-mono text-[11px] font-normal text-slate-600">
+                      (#{activeRegion.startStage}〜#{activeRegion.endStage})
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-700">{activeRegion.terrainNote}</div>
+                </div>
+
+                {lockedNotice && (
+                  <div className="flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    {lockedNotice}
+                  </div>
+                )}
+
+                {/* Full-width Stage Selection Grid (tapping unlocked stage opens Briefing screen!) */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                  {stageSlice.map((st) => {
+                    const custom = getCustomMap(st.id);
+                    const cleared = profile.clearedStageIds.includes(st.id);
+                    const unlocked = isStageUnlocked(st.id, profile.clearedStageIds, bypassStageLocks);
+                    const ep = ((st.id - 1) % 10) + 1;
+                    const phaseBadge =
+                      ep <= 4 ? '潜入' : ep <= 8 ? '防衛' : ep === 9 ? '決戦' : 'BOSS';
+                    const badgeCls = !unlocked
+                      ? 'bg-slate-200 text-slate-500'
+                      : ep <= 4
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : ep <= 8
+                      ? 'bg-amber-100 text-amber-800'
+                      : ep === 9
+                      ? 'bg-orange-100 text-orange-800'
+                      : 'bg-red-100 text-red-800';
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          if (!unlocked) {
+                            setLockedNotice(`ミッション #${st.id} に挑戦するには、先に #${st.id - 1} をクリアしてください（難易度は問いません）。`);
+                            return;
+                          }
+                          setLockedNotice('');
+                          setSelectedStageId(st.id);
+                          onUpdateProfile({ ...profile, selectedStageId: st.id });
+                          setHubTab('briefing');
+                        }}
+                        className={`flex min-h-[86px] flex-col justify-between rounded-lg border p-3 text-left transition-all ${
+                          unlocked
+                            ? 'border-slate-300 bg-white hover:border-blue-600 hover:bg-blue-50/50 hover:shadow-sm'
+                            : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums ${unlocked ? 'text-slate-900' : 'text-slate-500'}`}>
+                            {!unlocked && <Lock className="h-3 w-3" />}
+                            #{st.id}
+                          </span>
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                            {phaseBadge}
+                          </span>
+                        </div>
+                        <div className={`mt-1.5 text-xs font-semibold leading-tight ${unlocked ? 'text-slate-800' : 'text-slate-500'}`}>
+                          {custom ? custom.name : st.subtitle}
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-[10px]">
+                          {custom ? (
+                            <span className="font-semibold text-blue-700">カスタム</span>
+                          ) : (
+                            <span className={unlocked ? 'text-slate-500' : 'text-slate-400'}>
+                              {unlocked ? `第${ep}話` : `#${st.id - 1}クリアで解放`}
+                            </span>
+                          )}
+                          {cleared && (
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700">
+                              <Check className="h-3 w-3" />
+                              済
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {hubTab === 'briefing' && (
+            <div className="space-y-4">
+              <section className="rounded-xl border border-slate-300 bg-white p-4 sm:p-6 shadow-sm space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-xs font-bold text-white">
+                        #{selectedIntel.stageId}
+                      </span>
+                      <span className="rounded border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-800">
+                        {selectedIntel.phaseLabel}
+                      </span>
+                      <span className="text-xs font-medium text-slate-600">
+                        {selectedIntel.region.name}
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      {getCustomMap(selectedIntel.stageId)?.name ||
+                        STAGE_CATALOG.find((s) => s.id === selectedIntel.stageId)?.subtitle ||
+                        `作戦ステージ ${selectedIntel.stageId}`}
+                    </h2>
+                  </div>
+                  <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 font-mono text-xs font-bold text-blue-900 tabular-nums">
+                    難易度: {config.difficultyKey} ({effectiveMultiplier}×)
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-5 md:flex-row md:items-start">
+                  {/* Live Map Blueprint Preview */}
+                  <div className="flex flex-col items-center gap-2 shrink-0">
+                    <StagePreviewCanvas
+                      stageId={selectedIntel.stageId}
+                      floorColor={selectedIntel.region.palette.floor}
+                      accentColor={selectedIntel.region.palette.accent}
+                    />
+                    <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-slate-600">
+                      <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />開始</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-orange-600" />中ボス</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-red-600" />ボス</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 bg-slate-700" />低壁</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 bg-blue-700" />高壁</span>
+                    </div>
+                  </div>
+
+                  {/* Map Explanation & Intel */}
+                  <div className="flex-1 space-y-3 text-xs">
+                    <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-slate-700 leading-relaxed">
+                      {selectedIntel.region.terrainNote}
+                    </p>
+                    <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="rounded-md border border-slate-200 px-3 py-2">
+                        <dt className="text-[11px] font-semibold text-slate-500">層構造</dt>
+                        <dd className="mt-0.5 font-medium text-slate-900">{selectedIntel.layerSummary}</dd>
+                      </div>
+                      <div className="rounded-md border border-slate-200 px-3 py-2">
+                        <dt className="text-[11px] font-semibold text-slate-500">戦域環境</dt>
+                        <dd className="mt-0.5 font-medium text-slate-900">
+                          {selectedIntel.region.isClosedSpace ? '閉所あり（爆風自傷注意）' : '開けた戦域'} /{' '}
+                          {selectedIntel.region.hasAirThreat ? '航空戦力あり' : '航空戦力なし'}
+                        </dd>
+                      </div>
+                      <div className="rounded-md border border-slate-200 px-3 py-2">
+                        <dt className="text-[11px] font-semibold text-slate-500">BGMトラック</dt>
+                        <dd className="mt-0.5 font-mono text-[11px] text-slate-800">{selectedIntel.bgmLabel}</dd>
+                      </div>
+                      <div className="rounded-md border border-slate-200 px-3 py-2">
+                        <dt className="text-[11px] font-semibold text-slate-500">現在の出撃装備</dt>
+                        <dd className="mt-0.5 font-medium text-slate-900">
+                          {classMeta.label} · 武器 {profile.equippedWeaponIds.length}本 · 重量 {weightStats.totalWeight}/{weightStats.weightLimit}
+                          {weightStats.overweightRatio > 0 && (
+                            <span className="ml-1 font-bold text-red-700">(超過)</span>
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+                    <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-amber-950">
+                      <span className="font-bold">警告: </span>
+                      {selectedIntel.warning}
+                    </div>
+                    <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-blue-950">
+                      <span className="font-bold">推奨装備: </span>
+                      {selectedIntel.recommended}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Primary Actions: Change Equipment / Back / Sortie */}
+                <div className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-4 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() => setHubTab('missions')}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    ステージ選択へ戻る
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReturnToBriefing(true);
+                      setHubTab('equipment');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border-2 border-blue-600 bg-blue-50 px-4 py-3 text-xs font-bold text-blue-900 hover:bg-blue-100"
+                  >
+                    <Shield className="h-4 w-4" />
+                    装備を変更する
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSortieOpen(true)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-3 text-sm font-bold text-white hover:bg-slate-800 shadow-sm"
+                  >
+                    <Play className="h-4 w-4" />
+                    出撃する
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {hubTab === 'equipment' && (
+            <div className="space-y-5">
+              {/* Body Class Selector */}
+              <section className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">体クラス選択</h2>
+                    <p className="text-xs text-slate-500">
+                      体装備ごとに装備可能重量と、装備できる武器・特殊兵装が制限されます。
+                    </p>
+                  </div>
+                  {isCreatorMode && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleUnlockAllForTest}
+                        className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        全装備解放(検証)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAddResearchForTest}
+                        className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                      >
+                        研究+50(検証)
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {(['knight', 'witch', 'tank', 'thief'] as BodyClass[]).map((cls) => {
+                    const m = BODY_CLASS_BASE[cls];
+                    const active = profile.bodyClass === cls;
+                    return (
+                      <button
+                        key={cls}
+                        type="button"
+                        onClick={() => onUpdateProfile(switchProfileBodyClass(profile, cls))}
+                        className={`rounded-md border p-3 text-left transition-colors ${
+                          active
+                            ? 'border-blue-600 bg-blue-50'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between">
+                          <span className="text-sm font-bold text-slate-900">{m.label}</span>
+                          <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                            重量 {m.weightLimit}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-600">{m.summary}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Equipped Loadout (click X on any chip to unequip; duplicates & unlimited slots up to weight limit!) */}
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>
+                        <strong>装備中の武器 ({profile.equippedWeaponIds.length}本・重複/上限なし):</strong>
+                      </span>
+                      <span>
+                        <strong>体:</strong> {armor.name}
+                      </span>
+                      <span>
+                        <strong>特殊:</strong> {special ? special.name : 'なし'}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-mono font-semibold tabular-nums ${
+                        weightStats.overweightRatio > 0 ? 'text-red-700' : 'text-slate-800'
+                      }`}
+                    >
+                      重量 {weightStats.totalWeight} / {weightStats.weightLimit}
+                      {weightStats.overweightRatio > 0 &&
+                        ` (超過 移動速度-${Math.round((1 - weightStats.speedMultiplierFromWeight) * 100)}%)`}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {profile.equippedWeaponIds.map((wid, idx) => {
+                      const w = getWeaponById(wid);
+                      const canRemove = profile.equippedWeaponIds.length > 1;
+                      return (
+                        <button
+                          key={`${wid}-${idx}`}
+                          type="button"
+                          disabled={!canRemove}
+                          onClick={() => removeWeaponSlot(idx)}
+                          title={canRemove ? 'クリックでこの武器を外す' : '最低1本は必要です'}
+                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            canRemove
+                              ? 'border-blue-300 bg-white text-slate-900 hover:border-red-400 hover:bg-red-50'
+                              : 'border-slate-300 bg-slate-100 text-slate-700 cursor-default'
+                          }`}
+                        >
+                          <WeaponIconSvg iconType={w.iconType} size={14} accent={w.elementless ? '#c026d3' : '#2563eb'} />
+                          <span className="font-mono text-[10px] text-slate-500">#{idx + 1}</span>
+                          <span>{w.name}</span>
+                          <span className="font-mono text-[10px] text-slate-500">({w.weight})</span>
+                          {canRemove ? (
+                            <span className="ml-0.5 inline-flex items-center gap-0.5 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                              <X className="h-2.5 w-2.5" />
+                              外す
+                            </span>
+                          ) : (
+                            <span className="ml-0.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] text-slate-500">
+                              最低1本
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-sm bg-slate-200">
+                    <div
+                      className={`h-full transition-all ${
+                        weightStats.overweightRatio > 0 ? 'bg-red-600' : 'bg-slate-900'
+                      }`}
+                      style={{ width: `${weightPct}%` }}
+                    />
+                  </div>
+                </div>
+              </section>
+
+              {/* Equipment Catalog Tabs */}
+              <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 bg-slate-50 px-3 sm:px-4 pt-2">
+                  {(
+                    [
+                      { id: 'weapon', label: `武器 (${classWeaponCount})` },
+                      { id: 'armor', label: `体装備 (${classArmorCount})` },
+                      { id: 'special', label: `特殊兵装 (${classSpecialCount})` },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setEquipTab(st.id)}
+                      className={`whitespace-nowrap border-b-2 px-4 py-2 text-xs font-semibold ${
+                        equipTab === st.id
+                          ? 'border-blue-600 text-blue-800'
+                          : 'border-transparent text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                {equipTab !== 'special' && (
+                  <div className="space-y-2 border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
+                    {equipTab === 'weapon' && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setWArchFilter('all')}
+                          className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                            wArchFilter === 'all'
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          すべて ({allowedArchetypes.length}種)
+                        </button>
+                        {allowedArchetypes.map((a) => {
+                          const active = wArchFilter === a.id;
+                          return (
+                            <button
+                              key={a.id}
+                              type="button"
+                              onClick={() => setWArchFilter(a.id)}
+                              title={a.label}
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                active
+                                  ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <WeaponIconSvg iconType={a.id} size={15} accent={a.id === 'laser' ? '#c026d3' : '#2563eb'} />
+                              <span className="whitespace-nowrap">{a.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <select
+                        value={wTierFilter}
+                        onChange={(e) => setWTierFilter(e.target.value)}
+                        className="rounded border border-slate-300 bg-white px-2 py-1"
+                      >
+                        <option value="all">難易度帯: すべて (6段階)</option>
+                        {TIER_DEFS.map((t, i) => (
+                          <option key={t.key} value={String(i)}>{t.label} ({t.suffix})</option>
+                        ))}
+                      </select>
+                      <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={showOnlyOwned}
+                          onChange={(e) => setShowOnlyOwned(e.target.checked)}
+                        />
+                        <span>所持のみ表示</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <div className="max-h-[460px] overflow-auto">
+                  {equipTab === 'weapon' && (
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-2 py-2 font-medium whitespace-nowrap">装備</th>
+                          <th className="px-2 py-2 w-9 text-center">絵</th>
+                          <th className="px-2.5 py-2 font-medium whitespace-nowrap">武器名</th>
+                          <th className="px-2.5 py-2 font-medium text-right whitespace-nowrap">威力 / 射程 / 爆風</th>
+                          <th className="px-2.5 py-2 font-medium text-right whitespace-nowrap">装弾 / リロード / 弾数</th>
+                          <th className="px-2 py-2 font-medium text-right whitespace-nowrap">重量</th>
+                          <th className="px-2 py-2 font-medium text-right whitespace-nowrap">研究</th>
+                          <th className="px-3 py-2 font-medium">特徴・説明</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {getAllEffectiveWeapons()
+                          .filter((w) => {
+                            if (!w.allowedClasses.includes(profile.bodyClass)) return false;
+                            if (wArchFilter !== 'all' && w.archetype !== wArchFilter) return false;
+                            if (wTierFilter !== 'all' && String(w.tierIndex) !== wTierFilter) return false;
+                            if (showOnlyOwned && !(profile.ownedWeapons[w.id] > 0)) return false;
+                            return true;
+                          })
+                          .slice(0, 180)
+                          .map((w) => {
+                            const count = profile.ownedWeapons[w.id] || 0;
+                            const owned = count > 0;
+                            const equippedCount = profile.equippedWeaponIds.filter((id) => id === w.id).length;
+                            const bonusPct = getResearchBonusPct(count);
+                            return (
+                              <tr
+                                key={w.id}
+                                className={equippedCount > 0 ? 'bg-blue-50/70' : !owned ? 'bg-slate-50/50 text-slate-400' : 'bg-white'}
+                              >
+                                <td className="px-2 py-1.5 whitespace-nowrap">
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={!owned}
+                                      onClick={() => addWeaponEquip(w.id)}
+                                      className={`rounded px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                                        owned
+                                          ? equippedCount > 0
+                                            ? 'bg-blue-600 text-white hover:bg-blue-700'
+                                            : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                                          : 'text-slate-400 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      {!owned ? '未所持' : equippedCount > 0 ? `+装備(${equippedCount})` : '+装備'}
+                                    </button>
+                                    {equippedCount > 0 && profile.equippedWeaponIds.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeOneWeaponById(w.id)}
+                                        className="rounded border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                                        title="この武器を1本外す"
+                                      >
+                                        -外す
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-2 py-1.5 text-center">
+                                  <div className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white">
+                                    <WeaponIconSvg
+                                      iconType={w.iconType}
+                                      size={17}
+                                      accent={w.elementless ? '#c026d3' : '#2563eb'}
+                                    />
+                                  </div>
+                                </td>
+                                <td className="px-2.5 py-1.5 whitespace-nowrap">
+                                  <span className={`font-semibold ${owned ? 'text-slate-900' : 'text-slate-400'}`}>
+                                    {w.name}
+                                  </span>
+                                  {w.elementless && (
+                                    <span className="ml-1 rounded bg-fuchsia-100 px-1 py-0.5 text-[10px] font-medium text-fuchsia-800">
+                                      無属性
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {w.damage} / {w.range.toFixed(1)}m / {w.knockback}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {w.magSize > 0 ? `${w.magSize}発` : '—'} /{' '}
+                                  {w.reloadTime > 0 ? `${w.reloadTime}s` : '—'} /{' '}
+                                  {w.maxUses !== null ? `${w.maxUses}` : '∞'}
+                                </td>
+                                <td className="px-2 py-1.5 text-right font-mono tabular-nums">{w.weight}</td>
+                                <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {owned ? `${count}(+${bonusPct}%)` : '—'}
+                                </td>
+                                <td className="px-3 py-1.5 text-[11px] text-slate-500 max-w-[260px] truncate" title={w.description}>
+                                  {w.description}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  )}
+
+                  {equipTab === 'armor' && (
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">体装備名</th>
+                          <th className="px-3 py-2 font-medium">クラス / 重量上限</th>
+                          <th className="px-3 py-2 font-medium">特徴</th>
+                          <th className="px-3 py-2 font-medium text-right">研究 (被ダメ-1%/100)</th>
+                          <th className="px-3 py-2 font-medium text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {getAllEffectiveArmors()
+                          .filter((a) => {
+                            if (a.bodyClass !== profile.bodyClass) return false;
+                            if (wTierFilter !== 'all' && String(a.tierIndex) !== wTierFilter) return false;
+                            if (showOnlyOwned && !(profile.ownedArmors[a.id] > 0)) return false;
+                            return true;
+                          })
+                          .map((a) => {
+                            const count = profile.ownedArmors[a.id] || 0;
+                            const owned = count > 0;
+                            const equipped = profile.equippedArmorId === a.id;
+                            const bonusPct = getResearchBonusPct(count);
+                            return (
+                              <tr
+                                key={a.id}
+                                className={equipped ? 'bg-blue-50/70' : !owned ? 'bg-slate-50/50 text-slate-400' : 'bg-white'}
+                              >
+                                <td className="px-3 py-2">
+                                  <div className={`font-semibold ${owned ? 'text-slate-900' : 'text-slate-400'}`}>{a.name}</div>
+                                  <div className="text-[11px] text-slate-500">★{a.rarity} · 最低倍率 {a.dropMinMultiplier}×</div>
+                                </td>
+                                <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                                  {BODY_CLASS_BASE[a.bodyClass].label} / 重量{a.weightLimit}
+                                </td>
+                                <td className="px-3 py-2 text-[11px] text-slate-600">{a.description}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {owned ? `${count}個 (-${bonusPct}%)` : '未所持'}
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    disabled={!owned || equipped}
+                                    onClick={() => onUpdateProfile({ ...profile, equippedArmorId: a.id })}
+                                    className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                                      equipped
+                                        ? 'bg-blue-600 text-white'
+                                        : owned
+                                        ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                                        : 'text-slate-400 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    {equipped ? '装備中' : !owned ? '未所持' : '装備'}
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  )}
+
+                  {equipTab === 'special' && (
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">特殊兵装名</th>
+                          <th className="px-3 py-2 font-medium">対象</th>
+                          <th className="px-3 py-2 font-medium">効果</th>
+                          <th className="px-3 py-2 font-medium text-right">回数 / CD / 重量</th>
+                          <th className="px-3 py-2 font-medium text-right">研究 (HP+1%/100)</th>
+                          <th className="px-3 py-2 font-medium text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {SPECIAL_CATALOG.filter((s) => {
+                          if (!s.allowedClasses.includes(profile.bodyClass)) return false;
+                          if (showOnlyOwned && !(profile.ownedSpecials[s.id] > 0)) return false;
+                          return true;
+                        }).map((s) => {
+                          const count = profile.ownedSpecials[s.id] || 0;
+                          const owned = count > 0;
+                          const equipped = profile.equippedSpecialId === s.id;
+                          const bonusPct = getResearchBonusPct(count);
+                          return (
+                            <tr
+                              key={s.id}
+                              className={equipped ? 'bg-blue-50/70' : !owned ? 'bg-slate-50/50 text-slate-400' : 'bg-white'}
+                            >
+                              <td className="px-3 py-2">
+                                <div className={`font-semibold ${owned ? 'text-slate-900' : 'text-slate-400'}`}>{s.name}</div>
+                                <div className="text-[11px] text-slate-500">★{s.rarity}</div>
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap text-[11px]">
+                                {s.allowedClasses.map((c) => BODY_CLASS_BASE[c].label).join('/')}
+                              </td>
+                              <td className="px-3 py-2 text-[11px] text-slate-600">{s.description}</td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                {s.maxUses}回 / {s.cooldown}s / {s.weight}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                {owned ? `${count}個 (+${bonusPct}%)` : '未所持'}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <button
+                                  type="button"
+                                  disabled={!owned}
+                                  onClick={() =>
+                                    onUpdateProfile({
+                                      ...profile,
+                                      equippedSpecialId: equipped ? null : s.id,
+                                    })
+                                  }
+                                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                                    equipped
+                                      ? 'bg-blue-600 text-white hover:bg-blue-700'
+                                      : owned
+                                      ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                                      : 'text-slate-400 cursor-not-allowed'
+                                  }`}
+                                >
+                                  {equipped ? '解除' : !owned ? '未所持' : '装備'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {hubTab === 'config' && (
+            <div className="space-y-5">
+              <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">キー配置設定</h2>
+                    <p className="text-xs text-slate-500">
+                      各ボタンをクリックして、割り当てたいキーを押してください（セーブテキストにも保存されます）。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateProfile({
+                        ...profile,
+                        keyBindings: { ...DEFAULT_KEY_BINDINGS },
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    初期設定に戻す
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {KEY_LABELS.map((item) => {
+                    const active = rebindingKey === item.key;
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2"
+                      >
+                        <span className="text-xs font-medium text-slate-700">{item.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => setRebindingKey(active ? null : item.key)}
+                          className={`min-w-24 rounded border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors ${
+                            active
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          {active ? 'キー入力待ち...' : formatKeyCode(profile.keyBindings[item.key] || DEFAULT_KEY_BINDINGS[item.key] || '')}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Smartphone / Tablet Touch Control Settings + Live Preview */}
+              <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                      <Smartphone className="h-4 w-4 text-blue-600" />
+                      スマホ・タブレット（タッチ操作）設定
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      左右の操作範囲幅・ボタンの大きさ・透明度・配置位置をプレビューを見ながら調整できます（セーブにも保存されます）。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateTouchCfg({ ...DEFAULT_TOUCH_CONFIG })}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    タッチ設定を初期化
+                  </button>
+                </div>
+
+                {/* Mode & Presets */}
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700">タッチ操作表示</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'auto', label: '自動判定' },
+                          { id: 'on', label: '常時 ON' },
+                          { id: 'off', label: 'OFF' },
+                        ] as Array<{ id: TouchMode; label: string }>
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => updateTouchCfg({ enabled: m.id })}
+                          className={`rounded-md border px-2 py-2 text-xs font-semibold transition-colors ${
+                            touchCfg.enabled === m.id
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700">レイアウトプリセット</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'standard', label: '標準' },
+                          { id: 'compact', label: 'コンパクト' },
+                          { id: 'left_handed', label: '左利き' },
+                        ] as Array<{ id: TouchLayoutPreset; label: string }>
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => updateTouchCfg(TOUCH_PRESET_VALUES[p.id])}
+                          className={`rounded-md border px-2 py-2 text-xs font-semibold transition-colors ${
+                            touchCfg.preset === p.id
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sliders + Live Preview */}
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                  <div className="lg:col-span-7 grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">左操作範囲の幅</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.leftZoneWidthPct}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={25}
+                        max={60}
+                        value={touchCfg.leftZoneWidthPct}
+                        onChange={(e) => updateTouchCfg({ leftZoneWidthPct: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">右操作範囲の幅</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.rightZoneWidthPct}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={25}
+                        max={60}
+                        value={touchCfg.rightZoneWidthPct}
+                        onChange={(e) => updateTouchCfg({ rightZoneWidthPct: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">ボタンの大きさ</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.buttonScale.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={70}
+                        max={160}
+                        step={5}
+                        value={Math.round(touchCfg.buttonScale * 100)}
+                        onChange={(e) => updateTouchCfg({ buttonScale: Number(e.target.value) / 100 })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">ボタン透明度</span>
+                        <span className="font-mono tabular-nums text-slate-900">{Math.round(touchCfg.opacity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={30}
+                        max={100}
+                        step={2}
+                        value={Math.round(touchCfg.opacity * 100)}
+                        onChange={(e) => updateTouchCfg({ opacity: Number(e.target.value) / 100 })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">移動スティック 横位置</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.joystickOffsetX}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-80}
+                        max={120}
+                        value={touchCfg.joystickOffsetX}
+                        onChange={(e) => updateTouchCfg({ joystickOffsetX: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">移動スティック 縦位置</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.joystickOffsetY}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-80}
+                        max={80}
+                        value={touchCfg.joystickOffsetY}
+                        onChange={(e) => updateTouchCfg({ joystickOffsetY: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">攻撃ボタン 横位置</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.attackOffsetX}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-120}
+                        max={120}
+                        value={touchCfg.attackOffsetX}
+                        onChange={(e) => updateTouchCfg({ attackOffsetX: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">攻撃ボタン 縦位置</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.attackOffsetY}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={60}
+                        value={touchCfg.attackOffsetY}
+                        onChange={(e) => updateTouchCfg({ attackOffsetY: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">サブボタン群 横位置</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.subBtnOffsetX}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-120}
+                        max={120}
+                        value={touchCfg.subBtnOffsetX}
+                        onChange={(e) => updateTouchCfg({ subBtnOffsetX: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-medium text-slate-700">サブボタン群 縦位置</span>
+                        <span className="font-mono tabular-nums text-slate-900">{touchCfg.subBtnOffsetY}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={100}
+                        value={touchCfg.subBtnOffsetY}
+                        onChange={(e) => updateTouchCfg({ subBtnOffsetY: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Live Layout Preview */}
+                  <div className="lg:col-span-5 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-700">配置プレビュー</span>
+                      <span className="font-mono text-[10px] text-slate-500">
+                        {touchCfg.preset === 'left_handed' ? '左利き配置' : '右利き配置'}
+                      </span>
+                    </div>
+                    <div className="relative h-44 w-full overflow-hidden rounded-lg border-2 border-slate-300 bg-slate-800">
+                      {/* Left zone highlight */}
+                      <div
+                        className="absolute top-0 bottom-0 left-0 border-r border-dashed border-blue-400/70 bg-blue-500/15"
+                        style={{ width: `${touchCfg.leftZoneWidthPct}%` }}
+                      >
+                        <span className="absolute top-1.5 left-1.5 font-mono text-[9px] text-blue-200">
+                          左 {touchCfg.leftZoneWidthPct}%
+                        </span>
+                      </div>
+                      {/* Right zone highlight */}
+                      <div
+                        className="absolute top-0 bottom-0 right-0 border-l border-dashed border-amber-400/70 bg-amber-500/15"
+                        style={{ width: `${touchCfg.rightZoneWidthPct}%` }}
+                      >
+                        <span className="absolute top-1.5 right-1.5 font-mono text-[9px] text-amber-200">
+                          右 {touchCfg.rightZoneWidthPct}%
+                        </span>
+                      </div>
+
+                      {/* Preview Joystick */}
+                      <div
+                        className="absolute flex items-center justify-center rounded-full border border-white/80 bg-blue-500/50 text-[8px] font-bold text-white"
+                        style={{
+                          width: Math.round(34 * touchCfg.buttonScale),
+                          height: Math.round(34 * touchCfg.buttonScale),
+                          opacity: touchCfg.opacity,
+                          bottom: Math.round(20 - touchCfg.joystickOffsetY * 0.28),
+                          ...(touchCfg.preset === 'left_handed'
+                            ? { right: Math.round(14 - touchCfg.joystickOffsetX * 0.28) }
+                            : { left: Math.round(14 + touchCfg.joystickOffsetX * 0.28) }),
+                        }}
+                      >
+                        移動
+                      </div>
+
+                      {/* Preview Sub Buttons */}
+                      <div
+                        className="absolute flex gap-1"
+                        style={{
+                          opacity: touchCfg.opacity,
+                          bottom: Math.round(58 - touchCfg.subBtnOffsetY * 0.28),
+                          ...(touchCfg.preset === 'left_handed'
+                            ? { left: Math.round(10 + touchCfg.subBtnOffsetX * 0.28) }
+                            : { right: Math.round(10 - touchCfg.subBtnOffsetX * 0.28) }),
+                        }}
+                      >
+                        {['切', 'R', '狙'].map((lbl) => (
+                          <div
+                            key={lbl}
+                            className="flex items-center justify-center rounded-full border border-white/70 bg-slate-600/90 text-[8px] font-bold text-white"
+                            style={{
+                              width: Math.round(17 * touchCfg.buttonScale),
+                              height: Math.round(17 * touchCfg.buttonScale),
+                            }}
+                          >
+                            {lbl}
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Preview Attack Button */}
+                      <div
+                        className="absolute flex items-center justify-center rounded-full border-2 border-white bg-blue-600/90 text-[8px] font-bold text-white"
+                        style={{
+                          width: Math.round(28 * touchCfg.buttonScale),
+                          height: Math.round(28 * touchCfg.buttonScale),
+                          opacity: touchCfg.opacity,
+                          bottom: Math.round(18 - touchCfg.attackOffsetY * 0.28),
+                          ...(touchCfg.preset === 'left_handed'
+                            ? { left: Math.round(14 + touchCfg.attackOffsetX * 0.28) }
+                            : { right: Math.round(48 - touchCfg.attackOffsetX * 0.28) }),
+                        }}
+                      >
+                        攻
+                      </div>
+
+                      {/* Preview Minimap placeholder */}
+                      <div className="absolute right-2 bottom-2 flex h-9 w-9 items-center justify-center rounded border border-slate-400/70 bg-white/80 font-mono text-[7px] text-slate-700">
+                        MAP
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+                <h2 className="text-sm font-semibold text-slate-900">その他の表示・動作・BGM設定</h2>
+                <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-700">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={config.soundEnabled}
+                      onChange={(e) => onUpdateConfig({ soundEnabled: e.target.checked })}
+                      className="accent-blue-600"
+                    />
+                    効果音
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.bgmMuted)}
+                      onChange={(e) => onUpdateConfig({ bgmMuted: e.target.checked })}
+                      className="accent-blue-600"
+                    />
+                    BGMミュート
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={config.showGridHeaders}
+                      onChange={(e) => onUpdateConfig({ showGridHeaders: e.target.checked })}
+                      className="accent-blue-600"
+                    />
+                    行列ヘッダ表示
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={config.showAirLayer}
+                      onChange={(e) => onUpdateConfig({ showAirLayer: e.target.checked })}
+                      className="accent-blue-600"
+                    />
+                    空レイヤー (青)
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={config.showUndergroundLayer}
+                      onChange={(e) => onUpdateConfig({ showUndergroundLayer: e.target.checked })}
+                      className="accent-blue-600"
+                    />
+                    地中レイヤー (黄/茶)
+                  </label>
+                  {isCreatorMode && (
+                    <>
+                      <label className="flex cursor-pointer items-center gap-2 text-amber-800 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(config.previewOperators)}
+                          onChange={(e) => onUpdateConfig({ previewOperators: e.target.checked })}
+                          className="accent-amber-600"
+                        />
+                        オペレーター先行テスト(制作者)
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2 text-amber-800 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(config.previewAllStages)}
+                          onChange={(e) => onUpdateConfig({ previewAllStages: e.target.checked })}
+                          className="accent-amber-600"
+                        />
+                        全ステージ解放テスト(制作者)
+                      </label>
+                    </>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <span className="text-xs text-slate-600 whitespace-nowrap">BGM音量:</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round((config.bgmVolume ?? 0.35) * 100)}
+                    onChange={(e) => onUpdateConfig({ bgmVolume: Number(e.target.value) / 100 })}
+                    className="w-44 accent-blue-600"
+                  />
+                  <span className="w-10 font-mono text-xs tabular-nums text-slate-700">
+                    {Math.round((config.bgmVolume ?? 0.35) * 100)}%
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="text-xs text-slate-600">拡大率:</span>
+                  {[0.75, 1.0, 1.25].map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      onClick={() => onUpdateConfig({ zoom: z })}
+                      className={`rounded border px-3 py-1 font-mono text-xs tabular-nums ${
+                        config.zoom === z
+                          ? 'border-blue-600 bg-blue-50 text-blue-800 font-semibold'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {Math.round(z * 100)}%
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
+        </div>
+        )}
+      </main>
+
+      {/* Sortie Confirmation Dialog (「出撃しますか？（はい／いいえ）」) */}
+      {confirmSortieOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-300 bg-white p-6 shadow-2xl space-y-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">出撃しますか？</h2>
+              <p className="mt-1 text-xs text-slate-600">
+                #{selectedIntel.stageId} {selectedIntel.region.name} — {selectedIntel.phaseLabel}
+              </p>
+            </div>
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs space-y-1 text-slate-700">
+              <div>
+                <span className="font-semibold">難易度:</span> {config.difficultyKey} ({effectiveMultiplier}×)
+              </div>
+              <div>
+                <span className="font-semibold">装備:</span> {classMeta.label} / 武器 {profile.equippedWeaponIds.length}本 / 重量 {weightStats.totalWeight}/{weightStats.weightLimit}
+              </div>
+              <div className="text-amber-800">
+                <span className="font-semibold">注意:</span> {selectedIntel.warning}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setConfirmSortieOpen(false)}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                いいえ
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmSortieOpen(false);
+                  onStartMission(selectedStageId);
+                }}
+                className="rounded-md bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700"
+              >
+                はい
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

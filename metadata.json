@@ -1,0 +1,6 @@
+{
+  "name": "SheetAnt Grid",
+  "description": "Googleスプレッドシート / GAS連携想定 120x120 2Dトップダウン型ドット絵アクションゲーム検証環境",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
