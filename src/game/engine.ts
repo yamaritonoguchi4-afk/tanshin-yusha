@@ -9,7 +9,7 @@ import {
   STAGE_CATALOG,
 } from './catalog';
 import { getCustomMap } from './editorStore';
-import { generateAntNestWorld, generateWorldFromCustomMap } from './mapGen';
+import { generateAntNestWorld, generateWorldFromCustomMap, getEffectiveRoleStats } from './mapGen';
 import {
   areOperatorsUnlocked,
   createOperatorCallout,
@@ -32,8 +32,10 @@ import {
   angleDiff,
   BOSS_CELL,
   columnIndexToLabel,
+  DataServerObjective,
   DropItem,
   Enemy,
+  EnemyRole,
   formatCellCoord,
   GameConfig,
   GamePhase,
@@ -48,17 +50,22 @@ import {
   MID_BOSS_CELL,
   MissionLootEntry,
   MissionResult,
+  NpcUnit,
   OperatorCallout,
   Particle,
   PlayerLayer,
   PlayerProfile,
   Projectile,
   SavePayload,
+  ScoreBreakdown,
+  ScoreRank,
   SlashEffect,
   SPEEDS,
+  StagePhaseKind,
   START_CELL,
   TURN_SMOOTH_DURATION,
   VerificationStats,
+  WaveConfig,
   WEAPON_CATALOG,
   WeaponDef,
   WeaponSlotRuntimeHud,
@@ -248,6 +255,36 @@ export class GameEngine {
   private seenBurrowWarnCallout = false;
   private grainPatternCache: Map<number, CanvasPattern | null> = new Map();
 
+  // Mission objectives, NPCs, assault waves & scoring telemetry
+  private phaseKind: StagePhaseKind = 'intel';
+  private npcs: NpcUnit[] = [];
+  private dataServer: DataServerObjective | null = null;
+  private waveConfig: WaveConfig = {
+    mode: 'none',
+    maxWaves: 0,
+    enemiesPerWave: 0,
+    intervalSec: 0,
+    targetDefeats: 0,
+  };
+  private currentWave = 1;
+  private waveSpawnTimer = 0;
+  private activeNpcLine: {
+    label: string;
+    text: string;
+    bonusPoints?: number;
+    justCollected?: boolean;
+  } | null = null;
+  private activeNpcLineTimer = 0;
+  private dialogueBonusEarned = 0;
+  private dialoguesCollected = 0;
+  private dialogueTotal = 0;
+  private missionElapsedSec = 0;
+  private shotsFired = 0;
+  private damageTaken = 0;
+  private mpUsed = 0;
+  private alertsTriggered = 0;
+  private bossVolleyCount = 0;
+
   // Verification stats
   private verification: VerificationStats = this.createEmptyVerification();
 
@@ -276,8 +313,8 @@ export class GameEngine {
     this.onMissionEnd = onMissionEnd;
     soundFX.enabled = this.config.soundEnabled;
     bgmFX.setSettings(
-      this.config.soundEnabled,
-      this.config.bgmVolume ?? 0.35,
+      true,
+      this.config.bgmVolume ?? 0.7,
       Boolean(this.config.bgmMuted)
     );
 
@@ -381,20 +418,16 @@ export class GameEngine {
   }
 
   public toggleSnipeMode(): void {
+    // Snipe mode is now triggered automatically while holding attack (charging) with a sniper weapon.
     if (this.phase !== 'PLAYING') return;
     const activeWeapon = this.getActiveWeapon();
     if (activeWeapon.archetype !== 'sniper') {
       this.snipeMode = false;
-      this.setNote('スナイパーライフル装備中のみスナイプモード切替可能です');
+      this.setNote('スナイパーライフル装備中に攻撃ボタンを長押しするとスナイプモードになります');
       this.emitHud();
       return;
     }
-    this.snipeMode = !this.snipeMode;
-    this.setNote(
-      this.snipeMode
-        ? 'スナイプモード ON — 遠距離視野・射程+45%・威力+35%・貫通3体 (V/中クリック解除)'
-        : 'スナイプモード OFF'
-    );
+    this.setNote('スナイパーライフルは攻撃ボタン長押し（溜め）中にスナイプモードになります');
     this.emitHud();
   }
 
@@ -436,6 +469,12 @@ export class GameEngine {
     this.phase = next;
     this.keys.clear();
     this.mouseDownLeft = false;
+    if (next !== 'PLAYING') {
+      this.isCharging = false;
+      this.chargeElapsed = 0;
+      this.snipeMode = false;
+      this.attackWasHeld = false;
+    }
     if (next === 'TITLE' || next === 'HUB') {
       bgmFX.stop();
       this.operatorQueue = [];
@@ -460,6 +499,8 @@ export class GameEngine {
     this.missionLoot = [];
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.snipeMode = false;
+    this.attackWasHeld = false;
     this.operatorQueue = [];
     this.activeCallout = null;
     this.seenMidBossCallout = false;
@@ -481,17 +522,27 @@ export class GameEngine {
     this.enqueueOperator(
       'human',
       phaseInfo.phase === 'boss_duel'
-        ? `エリアボス確認。無理はせず、一撃ずつ確実にいきましょう！`
-        : phaseInfo.phase === 'allout'
-        ? `全方位から接近反応あり！背中を預けないで、爆発物の自傷にも注意して！`
-        : `${region.themeLabel}エリアへ突入しました。体調と装備バランス、大丈夫ですか？`,
+        ? `エリアボス確認。無理はせず、弾幕の隙間を見て確実にいきましょう！`
+        : phaseInfo.phase === 'intel'
+        ? `情報収集任務です。住民の声に耳を傾けつつ、隠れてサーバーへ近づいてください。`
+        : phaseInfo.phase === 'defense'
+        ? `データ転送開始！完了までデータセンター前を守り抜いてください！`
+        : phaseInfo.phase === 'assault_kill_wave' || phaseInfo.phase === 'assault_timed_wave'
+        ? `強襲警戒！全敵がこちらへ向かってきます。四方からの増援に注意して！`
+        : `${region.themeLabel}エリアへ突入しました。市民の安全と装備バランス、大丈夫ですか？`,
       'nav',
       4.5
     );
     this.enqueueOperator(
       'okinawa_ai',
-      phaseInfo.phase === 'infiltration'
-        ? `【戦術情報】${phaseInfo.label}フェーズ。索敵前の低壁射線と地中潜伏個体の爆風処理が有効。`
+      phaseInfo.phase === 'intel'
+        ? `【戦術情報】情報収集フェーズ。撃破数が少ないほど高評価（潜入ボーナス）。`
+        : phaseInfo.phase === 'defense'
+        ? `【戦術情報】防衛戦。エリア内で転送率100%に到達すれば作戦完了。`
+        : phaseInfo.phase === 'assault_kill_wave'
+        ? `【戦術情報】強襲（撃破補充）。全滅のたび四方から新手が出現。目標撃破数でクリア。`
+        : phaseInfo.phase === 'assault_timed_wave'
+        ? `【戦術情報】強襲（時間制補充）。一定時間ごとに増援出現。弾幕回避を優先。`
         : `【戦術情報】${phaseInfo.label}。${region.hasAirThreat ? '航空脅威あり（青/無属性推奨）。' : '閉所環境（自傷注意）。'}`,
       'nav',
       5.0
@@ -567,8 +618,35 @@ export class GameEngine {
     this.isCharging = false;
     this.chargeElapsed = 0;
 
-    const startX = custom ? custom.startX : START_CELL.x;
-    const startY = custom ? custom.startY : START_CELL.y;
+    this.phaseKind = world.phaseKind;
+    this.npcs = world.npcs.map((n) => ({
+      ...n,
+      homeX: n.homeX ?? n.x,
+      homeY: n.homeY ?? n.y,
+      wanderAngle: n.wanderAngle ?? Math.random() * Math.PI * 2,
+      wanderTimer: n.wanderTimer ?? 1 + Math.random() * 1.5,
+      walkPhase: n.walkPhase ?? Math.random() * Math.PI * 2,
+      spoken: false,
+      collected: false,
+    }));
+    this.dialogueBonusEarned = 0;
+    this.dialoguesCollected = 0;
+    this.dialogueTotal = this.npcs.filter((n) => Boolean(n.bonusPoints)).length;
+    this.dataServer = world.dataServer ? { ...world.dataServer } : null;
+    this.waveConfig = { ...world.waveConfig };
+    this.currentWave = 1;
+    this.waveSpawnTimer = world.waveConfig.intervalSec > 0 ? world.waveConfig.intervalSec : 0;
+    this.activeNpcLine = null;
+    this.activeNpcLineTimer = 0;
+    this.missionElapsedSec = 0;
+    this.shotsFired = 0;
+    this.damageTaken = 0;
+    this.mpUsed = 0;
+    this.alertsTriggered = 0;
+    this.bossVolleyCount = 0;
+
+    const startX = custom ? custom.startX : world.startPos.x;
+    const startY = custom ? custom.startY : world.startPos.y;
     const maxHp = computeMaxHpFromProfile(this.profile);
     this.player = {
       x: startX + 0.5,
@@ -615,8 +693,8 @@ export class GameEngine {
     this.config = { ...this.config, ...partial };
     soundFX.enabled = this.config.soundEnabled;
     bgmFX.setSettings(
-      this.config.soundEnabled,
-      this.config.bgmVolume ?? 0.35,
+      true,
+      this.config.bgmVolume ?? 0.7,
       Boolean(this.config.bgmMuted)
     );
 
@@ -674,7 +752,9 @@ export class GameEngine {
     const next = getWeaponById(slot.weaponId);
     this.player.activeWeaponId = next.id;
     this.player.ammoElement = next.defaultElement;
-    if (next.archetype !== 'sniper') this.snipeMode = false;
+    this.isCharging = false;
+    this.chargeElapsed = 0;
+    this.snipeMode = false;
     this.setNote(`武器切替: ${next.name}${slot.reloadLeft > 0 ? ' (リロード中)' : ''}`);
     this.emitHud();
   }
@@ -683,12 +763,12 @@ export class GameEngine {
     if (slotIdx < 0 || slotIdx >= this.weaponSlots.length) return;
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.snipeMode = false;
     this.activeSlotIndex = slotIdx;
     const slot = this.weaponSlots[slotIdx];
     const w = getWeaponById(slot.weaponId);
     this.player.activeWeaponId = w.id;
     this.player.ammoElement = w.defaultElement;
-    if (w.archetype !== 'sniper') this.snipeMode = false;
     this.setNote(`枠${slotIdx + 1}: ${w.name}${slot.reloadLeft > 0 ? ` (リロード ${slot.reloadLeft.toFixed(1)}s)` : ''}`);
     this.emitHud();
   }
@@ -713,7 +793,9 @@ export class GameEngine {
     const w = getWeaponById(id);
     this.player.activeWeaponId = w.id;
     this.player.ammoElement = w.defaultElement;
-    if (w.archetype !== 'sniper') this.snipeMode = false;
+    this.isCharging = false;
+    this.chargeElapsed = 0;
+    this.snipeMode = false;
     this.setNote(`武器装備: ${w.name}`);
     this.emitHud();
   }
@@ -725,6 +807,9 @@ export class GameEngine {
     if (def.magSize <= 0 || def.reloadTime <= 0) return;
     if (slot.reloadLeft > 0 || slot.magLeft >= def.magSize) return;
     if (slot.usesLeft !== null && slot.usesLeft <= 0) return;
+    this.isCharging = false;
+    this.chargeElapsed = 0;
+    this.snipeMode = false;
     slot.reloadLeft = def.reloadTime;
     this.setNote(`${def.name} リロード中 (${def.reloadTime.toFixed(1)}s)`);
     this.emitHud();
@@ -1277,7 +1362,6 @@ export class GameEngine {
     else if (code === kb.switchWeapon) this.cycleWeapon();
     else if (code === kb.special) this.activateSpecialGear();
     else if (code === kb.reload) this.triggerManualReload();
-    else if (code === (kb.snipeMode || 'KeyV')) this.toggleSnipeMode();
   };
 
   public handleKeyUp = (e: KeyboardEvent): void => {
@@ -1305,12 +1389,10 @@ export class GameEngine {
     if (this.phase !== 'PLAYING') return;
     if (e.button === 0) {
       this.mouseDownLeft = true;
-    } else if (e.button === 1) {
-      e.preventDefault();
-      this.toggleSnipeMode();
     } else if (e.button === 2) {
       this.isCharging = false;
       this.chargeElapsed = 0;
+      this.snipeMode = false;
       this.cycleWeapon();
     }
   };
@@ -1386,12 +1468,14 @@ export class GameEngine {
     }
     this.updateOperatorCallouts(dt);
 
+    this.missionElapsedSec += dt;
     this.rebuildSpatialHash();
     this.updatePlayer(dt);
     this.updateEnemies(dt);
     this.updateProjectiles(dt);
     this.updateDrops(dt);
     this.updateEffects(dt);
+    this.updateMissionObjectives(dt);
 
     // Boss & Mid-Boss encounter operator callouts
     if (
@@ -1563,10 +1647,12 @@ export class GameEngine {
       const w = this.mainCanvas.clientWidth;
       const h = this.mainCanvas.clientHeight;
       const cellPx = this.getCellPx();
-      const viewX = w - this.HEADER_ROW_WIDTH;
-      const viewY = h - this.HEADER_COL_HEIGHT;
-      const worldMouseX = this.camX + (this.mouseScreenX - this.HEADER_ROW_WIDTH - viewX / 2) / cellPx;
-      const worldMouseY = this.camY + (this.mouseScreenY - this.HEADER_COL_HEIGHT - viewY / 2) / cellPx;
+      const hr = this.config.showGridHeaders ? this.HEADER_ROW_WIDTH : 0;
+      const hc = this.config.showGridHeaders ? this.HEADER_COL_HEIGHT : 0;
+      const viewX = w - hr;
+      const viewY = h - hc;
+      const worldMouseX = this.camX + (this.mouseScreenX - hr - viewX / 2) / cellPx;
+      const worldMouseY = this.camY + (this.mouseScreenY - hc - viewY / 2) / cellPx;
       this.player.angle = Math.atan2(worldMouseY - this.player.y, worldMouseX - this.player.x);
     }
 
@@ -1588,6 +1674,7 @@ export class GameEngine {
     if (activeWeapon && this.chargeWeaponId !== activeWeapon.id) {
       this.isCharging = false;
       this.chargeElapsed = 0;
+      this.snipeMode = false;
       this.chargeWeaponId = activeWeapon.id;
     }
 
@@ -1595,17 +1682,23 @@ export class GameEngine {
       if (attackHeld) {
         this.isCharging = true;
         this.chargeElapsed = Math.min(activeWeapon.chargeTime, this.chargeElapsed + dt);
+        this.snipeMode = activeWeapon.archetype === 'sniper';
       } else if (this.isCharging && this.attackWasHeld) {
         const ratio = Math.min(1, this.chargeElapsed / Math.max(0.05, activeWeapon.chargeTime));
+        const wasSniping = this.snipeMode && activeWeapon.archetype === 'sniper';
         this.isCharging = false;
         this.chargeElapsed = 0;
-        this.tryPlayerAttack(ratio);
+        this.snipeMode = false;
+        this.tryPlayerAttack(ratio, wasSniping);
+      } else {
+        this.snipeMode = false;
       }
     } else {
       this.isCharging = false;
       this.chargeElapsed = 0;
+      this.snipeMode = false;
       if (attackHeld) {
-        this.tryPlayerAttack(0);
+        this.tryPlayerAttack(0, false);
       }
     }
     this.attackWasHeld = attackHeld;
@@ -1701,7 +1794,7 @@ export class GameEngine {
     }
   }
 
-  private tryPlayerAttack(chargeRatio = 0): void {
+  private tryPlayerAttack(chargeRatio = 0, snipeShot = false): void {
     const slot = this.weaponSlots[this.activeSlotIndex];
     if (!slot) return;
     if (slot.fireCooldown > 0 || slot.reloadLeft > 0) return;
@@ -1723,7 +1816,9 @@ export class GameEngine {
         return;
       }
       this.player.mp -= mpCost;
+      this.mpUsed += mpCost;
     }
+    this.shotsFired++;
 
     // Apply charge effect bonuses per weapon
     const cr = Math.max(0, Math.min(1, chargeRatio));
@@ -1763,8 +1858,8 @@ export class GameEngine {
         break;
     }
 
-    // Research (+1% per 100 copies) + Armor damage bonus + Overcharge + Snipe Mode
-    const isSnipeActive = this.snipeMode && weapon.archetype === 'sniper';
+    // Research (+1% per 100 copies) + Armor damage bonus + Overcharge + Snipe Mode (charge hold)
+    const isSnipeActive = snipeShot && weapon.archetype === 'sniper';
     const armor = getArmorById(this.profile.equippedArmorId);
     const researchBonusPct = getResearchBonusPct(this.profile.ownedWeapons[weapon.id] || 0);
     const dmgMult =
@@ -2180,23 +2275,300 @@ export class GameEngine {
       this.missionLoot.push({ uid: this.nextLootUid++, item: eq1, recovered: true });
       this.missionLoot.push({ uid: this.nextLootUid++, item: eq2, recovered: true });
       this.verification.bossDefeated = true;
-      soundFX.victory();
-      bgmFX.stop();
-      this.recordAiLog('victory', `S${this.currentStageId} kills=${this.player.kills}`, 0.01);
-      this.phase = 'VICTORY';
-      this.onMissionEnd?.({
-        outcome: 'VICTORY',
-        stageId: this.currentStageId,
-        recoveryRatePct: 100,
-        entries: this.missionLoot.map((m) => ({ ...m, recovered: true })),
-      });
-      this.setNote(`ボス撃破！クリア報酬「${eq1.name}」「${eq2.name}」獲得`);
-      this.emitHud();
+      this.completeMissionVictory(`ボス撃破！クリア報酬「${eq1.name}」「${eq2.name}」獲得`);
       return;
     }
 
     if (Math.random() < 0.45) {
       this.spawnRandomDrop(enemy.x, enemy.y, dropLayer, enemy.tier);
+    }
+  }
+
+  private computeScoreBreakdown(): ScoreBreakdown {
+    const clearTimeSec = Math.max(0.1, Number(this.missionElapsedSec.toFixed(1)));
+    const kills = this.player.kills;
+    const isIntel = this.phaseKind === 'intel';
+    const baseScore = isIntel ? 3500 : 3000;
+    // Episodes 1-2 reward stealth: fewer kills = MUCH higher bonus!
+    const stealthBonus = isIntel ? Math.max(0, 5000 - kills * 450) : 0;
+    const dialogueBonus = this.dialogueBonusEarned;
+    const timeBonus = Math.max(0, Math.round((180 - clearTimeSec) * 18));
+    const ammoPenalty = Math.min(2000, this.shotsFired * 4);
+    const damagePenalty = Math.min(2500, Math.round(this.damageTaken * 10));
+    const mpPenalty = Math.min(1200, Math.round(this.mpUsed * 0.6));
+    const alertPenalty = isIntel ? Math.min(2500, this.alertsTriggered * 300) : Math.min(1000, this.alertsTriggered * 60);
+    const totalScore = Math.max(
+      100,
+      baseScore + stealthBonus + dialogueBonus + timeBonus - ammoPenalty - damagePenalty - mpPenalty - alertPenalty
+    );
+    const rank: ScoreRank = isIntel
+      ? totalScore >= 7200
+        ? 'S'
+        : totalScore >= 5200
+        ? 'A'
+        : totalScore >= 3400
+        ? 'B'
+        : 'C'
+      : totalScore >= 4600
+      ? 'S'
+      : totalScore >= 3400
+      ? 'A'
+      : totalScore >= 2200
+      ? 'B'
+      : 'C';
+    return {
+      stageId: this.currentStageId,
+      phaseKind: this.phaseKind,
+      totalScore,
+      rank,
+      clearTimeSec,
+      kills,
+      stealthBonus,
+      timeBonus,
+      shotsFired: this.shotsFired,
+      ammoPenalty,
+      damageTaken: Math.round(this.damageTaken),
+      damagePenalty,
+      mpUsed: Math.round(this.mpUsed),
+      mpPenalty,
+      alertsTriggered: this.alertsTriggered,
+      alertPenalty,
+      dialogueBonus,
+      dialoguesCollected: this.dialoguesCollected,
+      dialogueTotal: this.dialogueTotal,
+      achievedAt: new Date().toISOString(),
+    };
+  }
+
+  private completeMissionVictory(message: string): void {
+    if (this.phase === 'VICTORY') return;
+    soundFX.victory();
+    bgmFX.stop();
+    const score = this.computeScoreBreakdown();
+    this.recordAiLog(
+      'victory',
+      `S${this.currentStageId} score=${score.totalScore} rank=${score.rank} kills=${this.player.kills}`,
+      0.01
+    );
+    this.phase = 'VICTORY';
+    this.onMissionEnd?.({
+      outcome: 'VICTORY',
+      stageId: this.currentStageId,
+      recoveryRatePct: 100,
+      entries: this.missionLoot.map((m) => ({ ...m, recovered: true })),
+      score,
+    });
+    this.setNote(`${message}（ランク ${score.rank} / ${score.totalScore}pt）`);
+    this.emitHud();
+  }
+
+  private spawnWaveReinforcements(count: number, rushImmediately = true): void {
+    const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
+    const region = getRegionForStage(this.currentStageId);
+    const roles: EnemyRole[] = ['normal', 'gun', 'gun', 'sword', 'shield'];
+    const sides = [
+      { dx: 0, dy: -1 }, // top
+      { dx: 0, dy: 1 }, // bottom
+      { dx: -1, dy: 0 }, // left
+      { dx: 1, dy: 0 }, // right
+    ];
+    for (let i = 0; i < count; i++) {
+      const side = sides[i % 4];
+      const spread = (Math.random() - 0.5) * 14;
+      const dist = 14 + Math.random() * 6;
+      const ex = Math.max(3.5, Math.min(MAP_SIZE - 3.5, this.player.x + side.dx * dist + (side.dy !== 0 ? spread : 0)));
+      const ey = Math.max(3.5, Math.min(MAP_SIZE - 3.5, this.player.y + side.dy * dist + (side.dx !== 0 ? spread : 0)));
+      const role = roles[Math.floor(Math.random() * roles.length)];
+      const layer: Layer = region.hasAirThreat && Math.random() < 0.25 ? 'air' : 'ground';
+      const stats = getEffectiveRoleStats(role);
+      const hp = Math.max(1, Math.round(stats.baseHp * mult));
+      const ang = Math.atan2(this.player.y - ey, this.player.x - ex);
+      const e: Enemy = {
+        id: this.nextEntityId++,
+        role,
+        tier: 'normal',
+        homeLayer: layer,
+        currentLayer: layer,
+        x: ex,
+        y: ey,
+        spawnX: ex,
+        spawnY: ey,
+        angle: ang,
+        targetAngle: ang,
+        turnTimer: 2,
+        turnSpeed: (Math.PI / 2) / 0.38,
+        isTurning: false,
+        hp,
+        maxHp: hp,
+        baseHp: stats.baseHp,
+        baseDamage: stats.baseDamage,
+        speed: stats.speed * (rushImmediately ? 1.08 : 1.0),
+        weight: stats.weight,
+        knockbackVx: 0,
+        knockbackVy: 0,
+        radius: stats.radius,
+        coneRange: rushImmediately ? 180 : stats.coneRange,
+        coneHalfAngle: rushImmediately ? Math.PI : stats.coneHalfAngle,
+        state: rushImmediately ? 'chase' : 'idle',
+        attackCooldown: 0.4 + Math.random() * 0.5,
+        attackInterval: stats.attackInterval,
+        hitFlash: 0,
+        discovered: true,
+        ambushTimer: 0,
+        ambushCellX: Math.floor(ex),
+        ambushCellY: Math.floor(ey),
+        lastTunnelKey: -1,
+        outOfSightTimer: 0,
+        wallGridX: -1,
+        wallGridY: -1,
+        alive: true,
+        variant: Math.floor(Math.random() * 3),
+      };
+      this.enemies.push(e);
+    }
+    this.verification.totalSpawnedEnemies = this.enemies.length;
+  }
+
+  private updateMissionObjectives(dt: number): void {
+    // 1) Wandering humanoid NPCs + optional bonus dialogue point collection (no emotion labels!)
+    if (this.activeNpcLineTimer > 0) {
+      this.activeNpcLineTimer -= dt;
+      if (this.activeNpcLineTimer <= 0) {
+        this.activeNpcLine = null;
+      }
+    }
+    for (const npc of this.npcs) {
+      const dist = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
+
+      // Gentle wandering around home position while player isn't right next to them
+      if (dist > 2.2) {
+        npc.wanderTimer = (npc.wanderTimer ?? 1.2) - dt;
+        const hx = npc.homeX ?? npc.x;
+        const hy = npc.homeY ?? npc.y;
+        const distHome = Math.hypot(npc.x - hx, npc.y - hy);
+        if (npc.wanderTimer <= 0) {
+          npc.wanderTimer = 1.4 + Math.random() * 2.2;
+          if (distHome > 2.8) {
+            npc.wanderAngle = Math.atan2(hy - npc.y, hx - npc.x) + (Math.random() - 0.5) * 0.6;
+          } else {
+            npc.wanderAngle = Math.random() * Math.PI * 2;
+          }
+        }
+        const ang = npc.wanderAngle ?? 0;
+        const speed = 0.72;
+        const nx = npc.x + Math.cos(ang) * speed * dt;
+        const ny = npc.y + Math.sin(ang) * speed * dt;
+        const canX = nx > 2.5 && nx < MAP_SIZE - 2.5 && !this.isWallAt(Math.floor(nx), Math.floor(npc.y));
+        const canY = ny > 2.5 && ny < MAP_SIZE - 2.5 && !this.isWallAt(Math.floor(npc.x), Math.floor(ny));
+        if (canX) npc.x = nx;
+        else npc.wanderAngle = Math.PI - ang;
+        if (canY) npc.y = ny;
+        else npc.wanderAngle = -ang;
+        npc.walkPhase = (npc.walkPhase ?? 0) + dt * 5.2;
+      }
+
+      if (dist <= 3.0) {
+        const isFirstBonusCollect = Boolean(npc.bonusPoints && !npc.collected);
+        if (isFirstBonusCollect) {
+          npc.collected = true;
+          this.dialogueBonusEarned += npc.bonusPoints!;
+          this.dialoguesCollected++;
+          soundFX.dialogueCollect();
+          this.hitMarkers.push({
+            x: npc.x,
+            y: npc.y - 0.9,
+            text: `+${npc.bonusPoints}pt 会話回収!`,
+            color: '#d97706',
+            life: 1.4,
+            maxLife: 1.4,
+          });
+          this.spawnParticles(npc.x, npc.y, '#fbbf24', 10);
+          this.setNote(`会話情報回収！ボーナス +${npc.bonusPoints}pt (${this.dialoguesCollected}/${this.dialogueTotal})`);
+        }
+        if (isFirstBonusCollect || !npc.spoken || !this.activeNpcLine || this.activeNpcLine.text !== npc.line) {
+          npc.spoken = true;
+          this.activeNpcLine = {
+            label: npc.label,
+            text: npc.line,
+            bonusPoints: npc.bonusPoints,
+            justCollected: isFirstBonusCollect,
+          };
+          this.activeNpcLineTimer = 4.6;
+        }
+      }
+    }
+
+    // 2) Data Server / Data Center objectives (Ep 1-2 intel, Ep 3 defense)
+    if (this.dataServer && !this.dataServer.completed) {
+      const ds = this.dataServer;
+      const dist = Math.hypot(this.player.x - ds.x, this.player.y - ds.y);
+      if (ds.mode === 'collect') {
+        if (dist <= ds.radius) {
+          ds.progress = Math.min(ds.targetTime, ds.progress + dt);
+          if (ds.progress >= ds.targetTime) {
+            ds.completed = true;
+            const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
+            const eq = rollEquipmentDrop('mid_boss', mult);
+            this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
+            this.completeMissionVictory(`データ取得完了！報酬「${eq.name}」獲得`);
+          }
+        }
+      } else if (ds.mode === 'defend') {
+        // Defense mode: progresses while player holds the Data Center perimeter
+        if (dist <= ds.radius + 7.5) {
+          ds.progress = Math.min(ds.targetTime, ds.progress + dt);
+        }
+        this.waveSpawnTimer -= dt;
+        if (this.waveSpawnTimer <= 0) {
+          this.waveSpawnTimer = 6.5;
+          this.currentWave++;
+          this.spawnWaveReinforcements(5, true);
+          this.setNote(`防衛ウェーブ ${this.currentWave} 接近中！四方に注意！`);
+        }
+        if (ds.progress >= ds.targetTime) {
+          ds.completed = true;
+          const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
+          const eq = rollEquipmentDrop('boss', mult);
+          this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
+          this.completeMissionVictory(`データセンター防衛成功！報酬「${eq.name}」獲得`);
+        }
+      }
+    }
+
+    // 3) Assault wave stages (Ep 6-7 kill-triggered, Ep 8-9 timed)
+    if (this.waveConfig.mode === 'kill') {
+      if (this.player.kills >= this.waveConfig.targetDefeats) {
+        const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
+        const eq = rollEquipmentDrop('boss', mult);
+        this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
+        this.completeMissionVictory(`強襲ウェーブ全滅成功！報酬「${eq.name}」獲得`);
+        return;
+      }
+      let aliveMobile = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.alive && e.role !== 'wall') aliveMobile++;
+      }
+      if (aliveMobile === 0 && this.currentWave < this.waveConfig.maxWaves) {
+        this.currentWave++;
+        this.spawnWaveReinforcements(this.waveConfig.enemiesPerWave, true);
+        this.setNote(`WAVE ${this.currentWave}/${this.waveConfig.maxWaves} 出現！上下左右から突撃開始！`);
+      }
+    } else if (this.waveConfig.mode === 'timed') {
+      if (this.player.kills >= this.waveConfig.targetDefeats) {
+        const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
+        const eq = rollEquipmentDrop('boss', mult);
+        this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
+        this.completeMissionVictory(`時間制強襲ステージ突破！報酬「${eq.name}」獲得`);
+        return;
+      }
+      this.waveSpawnTimer -= dt;
+      if (this.waveSpawnTimer <= 0) {
+        this.waveSpawnTimer = this.waveConfig.intervalSec;
+        this.currentWave++;
+        this.spawnWaveReinforcements(this.waveConfig.enemiesPerWave, true);
+        this.setNote(`増援ウェーブ ${this.currentWave} 到着！（残り目標 ${Math.max(0, this.waveConfig.targetDefeats - this.player.kills)}体）`);
+      }
     }
   }
 
@@ -2401,11 +2773,13 @@ export class GameEngine {
             e.ambushCellY = ty;
             e.discovered = true;
             this.verification.ambushWarningsTriggered++;
+            this.alertsTriggered++;
             soundFX.ambushWarning();
             this.setNote(`警告！${formatCellCoord(tx, ty)} から地中敵が2.2秒後に出現`);
           } else {
             e.state = 'chase';
             e.outOfSightTimer = 0;
+            this.alertsTriggered++;
           }
         } else if (!e.isTurning) {
           e.turnTimer -= dt;
@@ -2465,8 +2839,12 @@ export class GameEngine {
       }
 
       if (e.state === 'chase') {
+        const isAssaultChase =
+          this.phaseKind === 'assault_kill_wave' ||
+          this.phaseKind === 'assault_timed_wave' ||
+          e.coneRange >= 100;
         // Track whether player is still inside cone or close engagement range
-        if (seesPlayer) {
+        if (seesPlayer || isAssaultChase) {
           e.outOfSightTimer = 0;
         } else {
           e.outOfSightTimer += dt;
@@ -2507,14 +2885,26 @@ export class GameEngine {
           this.moveEnemy(e, nx, ny);
         }
 
-        // Attack
-        if (e.attackCooldown <= 0 && distToPlayer <= e.coneRange) {
+        // Attack (with crisp danmaku patterns on assault/defense!)
+        const effectiveAttackRange = e.coneRange >= 100 ? (e.role === 'gun' ? 9.5 : 4.5) : e.coneRange;
+        if (e.attackCooldown <= 0 && distToPlayer <= effectiveAttackRange) {
           const dmg = Math.max(1, Math.round(e.baseDamage * mult));
           if (e.role === 'boss' || e.role === 'mid_boss') {
             this.fireBossPattern(e, dmg);
             e.attackCooldown = e.attackInterval;
           } else if (e.role === 'gun') {
-            this.fireEnemyBullet(e, angToP, dmg, SPEEDS.ENEMY_BULLET, false);
+            const isDanmakuPhase =
+              this.phaseKind === 'assault_kill_wave' ||
+              this.phaseKind === 'assault_timed_wave' ||
+              this.phaseKind === 'defense';
+            if (isDanmakuPhase) {
+              // 3-way danmaku spread
+              for (let s = -1; s <= 1; s++) {
+                this.fireEnemyBullet(e, angToP + s * 0.24, dmg, SPEEDS.ENEMY_BULLET * 0.92, false);
+              }
+            } else {
+              this.fireEnemyBullet(e, angToP, dmg, SPEEDS.ENEMY_BULLET, false);
+            }
             e.attackCooldown = e.attackInterval;
           } else if (distToPlayer <= e.radius + this.player.radius + 0.45) {
             this.damagePlayer(dmg, e.x, e.y, false);
@@ -2614,6 +3004,16 @@ export class GameEngine {
       : 0;
     const baseCount = boss.role === 'boss' ? 7 : 5;
     const fanCount = Math.max(2, baseCount - brokenCannons * 2);
+    this.bossVolleyCount++;
+    if (boss.role === 'boss' && this.bossVolleyCount % 3 === 0) {
+      // Alternating danmaku ring volley for epic boss duels
+      const ringCount = Math.max(6, 12 - brokenCannons * 2);
+      for (let i = 0; i < ringCount; i++) {
+        const ang = baseAng + (i / ringCount) * Math.PI * 2;
+        this.fireEnemyBullet(boss, ang, Math.max(1, Math.round(damage * 0.85)), SPEEDS.BOSS_BULLET * 0.9, true);
+      }
+      return;
+    }
     for (let i = 0; i < fanCount; i++) {
       const off = (i - (fanCount - 1) / 2) * 0.28;
       this.fireEnemyBullet(boss, baseAng + off, damage, SPEEDS.BOSS_BULLET, true);
@@ -2661,6 +3061,7 @@ export class GameEngine {
     const finalDmg = Math.max(1, Math.round(dmg * mult));
 
     this.player.hp = Math.max(0, this.player.hp - finalDmg);
+    this.damageTaken += finalDmg;
     this.player.invulnTimer = 0.35;
     soundFX.playerHurt();
     this.hitMarkers.push({
@@ -3086,6 +3487,38 @@ export class GameEngine {
       bgmTrackLabel: bgmFX.getTrackLabel(),
       snipeMode: this.snipeMode,
       isSniperEquipped: weapon.archetype === 'sniper',
+      phaseKind: this.phaseKind,
+      objectiveLabel: this.dataServer
+        ? this.dataServer.mode === 'collect'
+          ? `データ収集 ${Math.round((this.dataServer.progress / this.dataServer.targetTime) * 100)}%`
+          : `データ防衛 ${Math.round((this.dataServer.progress / this.dataServer.targetTime) * 100)}%`
+        : this.waveConfig.mode === 'kill'
+        ? `撃破 ${this.player.kills}/${this.waveConfig.targetDefeats}`
+        : this.waveConfig.mode === 'timed'
+        ? `目標 ${this.player.kills}/${this.waveConfig.targetDefeats}`
+        : undefined,
+      objectiveProgress: this.dataServer
+        ? Math.min(1, this.dataServer.progress / this.dataServer.targetTime)
+        : this.waveConfig.targetDefeats > 0
+        ? Math.min(1, this.player.kills / this.waveConfig.targetDefeats)
+        : undefined,
+      waveLabel:
+        this.waveConfig.mode === 'kill'
+          ? `WAVE ${this.currentWave}/${this.waveConfig.maxWaves}`
+          : this.waveConfig.mode === 'timed'
+          ? `WAVE ${this.currentWave} (増援まで ${Math.max(0, Math.ceil(this.waveSpawnTimer))}s)`
+          : this.dataServer?.mode === 'defend'
+          ? `防衛波 ${this.currentWave}`
+          : undefined,
+      activeNpcLine: this.activeNpcLine ? { ...this.activeNpcLine } : null,
+      dialoguesCollected: this.dialoguesCollected,
+      dialogueTotal: this.dialogueTotal,
+      missionElapsedSec: Number(this.missionElapsedSec.toFixed(1)),
+      shotsFired: this.shotsFired,
+      damageTaken: Math.round(this.damageTaken),
+      mpUsed: Math.round(this.mpUsed),
+      alertsTriggered: this.alertsTriggered,
+      kills: this.player.kills,
       verification: { ...this.verification },
     });
   }
@@ -3320,6 +3753,196 @@ export class GameEngine {
       ctx.restore();
     }
 
+    // 5b. Render Data Server / Data Center Objective + offscreen guide arrow
+    if (this.dataServer && !this.dataServer.completed) {
+      const ds = this.dataServer;
+      const sx = originX + ds.x * cellPx;
+      const sy = originY + ds.y * cellPx;
+      const pct = Math.min(1, ds.progress / ds.targetTime);
+      const isDefend = ds.mode === 'defend';
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006);
+
+      ctx.save();
+      // Zone ring
+      ctx.strokeStyle = isDefend ? `rgba(245, 158, 11, ${0.4 + pulse * 0.3})` : `rgba(6, 182, 212, ${0.45 + pulse * 0.3})`;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, ds.radius * cellPx, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Progress arc
+      if (pct > 0) {
+        ctx.strokeStyle = isDefend ? '#f59e0b' : '#06b6d4';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(18, cellPx * 0.9), -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Server rack body
+      const bw = Math.max(20, cellPx * 0.95);
+      ctx.fillStyle = isDefend ? '#b45309' : '#0e7490';
+      ctx.fillRect(sx - bw / 2, sy - bw / 2, bw, bw);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(sx - bw / 2, sy - bw / 2, bw, bw);
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isDefend ? '防衛' : 'DB', sx, sy);
+
+      // Label above server
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(sx - 44, sy - bw / 2 - 20, 88, 16);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.fillText(`${ds.label} ${Math.round(pct * 100)}%`, sx, sy - bw / 2 - 12);
+
+      // Edge directional guide arrow if server is off-screen
+      const margin = 44;
+      if (sx < headerRowW + 10 || sx > cssW - 10 || sy < headerColH + 10 || sy > cssH - 10) {
+        const ang = Math.atan2(sy - (headerColH + viewH / 2), sx - (headerRowW + viewW / 2));
+        const ax = Math.max(headerRowW + margin, Math.min(cssW - margin, headerRowW + viewW / 2 + Math.cos(ang) * (viewW * 0.4)));
+        const ay = Math.max(headerColH + margin, Math.min(cssH - margin, headerColH + viewH / 2 + Math.sin(ang) * (viewH * 0.36)));
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.fillStyle = isDefend ? '#f59e0b' : '#06b6d4';
+        ctx.beginPath();
+        ctx.moveTo(14, 0);
+        ctx.lineTo(-8, -9);
+        ctx.lineTo(-4, 0);
+        ctx.lineTo(-8, 9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 5c. Render Wandering Humanoid NPCs (simple puppet shape, NO emotion label words)
+    // Bonus dialogue units on stages 1-2 display their point value beforehand!
+    for (const npc of this.npcs) {
+      if (npc.x < minCellX - 2 || npc.x > maxCellX + 2 || npc.y < minCellY - 2 || npc.y > maxCellY + 2) continue;
+      const sx = originX + npc.x * cellPx;
+      const sy = originY + npc.y * cellPx;
+      const dist = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
+      const isBonus = Boolean(npc.bonusPoints);
+      const collected = Boolean(npc.collected);
+      const scale = Math.max(0.75, Math.min(1.25, cellPx / 28));
+      const swing = dist > 2.2 ? Math.sin(npc.walkPhase ?? 0) * 3.2 * scale : 0;
+
+      ctx.save();
+
+      // Subtle glowing halo beneath uncollected bonus dialogue units
+      if (isBonus && !collected) {
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006 + npc.id);
+        ctx.strokeStyle = `rgba(245, 158, 11, ${0.45 + pulse * 0.4})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(sx, sy + 9 * scale, 12 * scale, 5 * scale, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Soft ground shadow
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.2)';
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + 9.5 * scale, 7.5 * scale, 3 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const bodyColor = isBonus ? (collected ? '#64748b' : '#d97706') : '#0f766e';
+      const headColor = '#fde68a';
+      const outlineColor = '#0f172a';
+
+      // Legs (walking stride)
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 2.6 * scale;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sx - 2.2 * scale, sy + 2.5 * scale);
+      ctx.lineTo(sx - 2.2 * scale - swing, sy + 9 * scale);
+      ctx.moveTo(sx + 2.2 * scale, sy + 2.5 * scale);
+      ctx.lineTo(sx + 2.2 * scale + swing, sy + 9 * scale);
+      ctx.stroke();
+
+      // Arms (gentle opposite swing)
+      ctx.strokeStyle = bodyColor;
+      ctx.lineWidth = 2.4 * scale;
+      ctx.beginPath();
+      ctx.moveTo(sx - 4 * scale, sy - 4 * scale);
+      ctx.lineTo(sx - 6.8 * scale + swing * 0.7, sy + 2 * scale);
+      ctx.moveTo(sx + 4 * scale, sy - 4 * scale);
+      ctx.lineTo(sx + 6.8 * scale - swing * 0.7, sy + 2 * scale);
+      ctx.stroke();
+
+      // Torso (rounded tunic/coat)
+      ctx.fillStyle = bodyColor;
+      ctx.strokeStyle = outlineColor;
+      ctx.lineWidth = 1.2 * scale;
+      ctx.beginPath();
+      ctx.roundRect(sx - 4.8 * scale, sy - 5.5 * scale, 9.6 * scale, 9.2 * scale, 3 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      // Head
+      ctx.fillStyle = headColor;
+      ctx.beginPath();
+      ctx.arc(sx, sy - 9.8 * scale, 4.6 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Simple eyes
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(sx - 1.5 * scale, sy - 10 * scale, 0.75 * scale, 0, Math.PI * 2);
+      ctx.arc(sx + 1.5 * scale, sy - 10 * scale, 0.75 * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Always display preset point badge above the 3 bonus dialogue units
+      const badgeY = sy - 18 * scale - 16;
+      if (isBonus) {
+        const ptLabel = collected ? '回収済' : `+${npc.bonusPoints}pt`;
+        ctx.font = 'bold 10px "JetBrains Mono", monospace';
+        const bw = ctx.measureText(ptLabel).width + 12;
+        ctx.fillStyle = collected ? 'rgba(100, 116, 139, 0.88)' : 'rgba(245, 158, 11, 0.96)';
+        ctx.strokeStyle = collected ? '#475569' : '#78350f';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(sx - bw / 2, badgeY, bw, 16, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = collected ? '#f8fafc' : '#451a03';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ptLabel, sx, badgeY + 8);
+      }
+
+      // Subtle speech bubble with dialogue WORDS ONLY (shown only when player walks close)
+      if (dist <= 3.0) {
+        const bubbleText = npc.line.length > 22 ? `${npc.line.slice(0, 22)}…` : npc.line;
+        ctx.font = '10px sans-serif';
+        const tw = Math.min(220, ctx.measureText(bubbleText).width + 12);
+        const bx = sx - tw / 2;
+        const by = isBonus ? badgeY - 21 : sy - 18 * scale - 19;
+        ctx.fillStyle = 'rgba(255, 251, 235, 0.88)';
+        ctx.strokeStyle = 'rgba(217, 119, 6, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw, 17, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#334155';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(bubbleText, sx, by + 8.5);
+      }
+      ctx.restore();
+    }
+
     // Separate visible enemies by layer for clean 3-layer compositing
     const undergroundList: Enemy[] = [];
     const burrowMoundList: Enemy[] = [];
@@ -3531,7 +4154,7 @@ export class GameEngine {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Reticle circle at mid-long sightline
+      // Reticle circle at mid-long sightline + charge ring
       const rx = pxS + Math.cos(this.player.angle) * Math.min(snipeRangePx, 7.5 * cellPx);
       const ry = pyS + Math.sin(this.player.angle) * Math.min(snipeRangePx, 7.5 * cellPx);
       ctx.strokeStyle = 'rgba(220, 38, 38, 0.78)';
@@ -3539,6 +4162,16 @@ export class GameEngine {
       ctx.beginPath();
       ctx.arc(rx, ry, 14, 0, Math.PI * 2);
       ctx.stroke();
+      if (this.isCharging && this.getActiveWeapon().chargeTime > 0) {
+        const cr = Math.min(1, this.chargeElapsed / Math.max(0.05, this.getActiveWeapon().chargeTime));
+        ctx.strokeStyle = cr >= 1 ? 'rgba(245, 158, 11, 0.95)' : 'rgba(248, 113, 113, 0.95)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * cr);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(220, 38, 38, 0.78)';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(rx - 20, ry);
       ctx.lineTo(rx - 8, ry);

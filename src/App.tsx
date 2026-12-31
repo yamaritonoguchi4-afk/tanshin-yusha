@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Crosshair, FileText, Gamepad2, Map as MapIcon, SlidersHorizontal, Swords, Skull } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, Crosshair, FileText, Gamepad2, Map as MapIcon, Maximize2, Minimize2, Monitor, SlidersHorizontal, Smartphone, Swords, Skull, Volume2 } from 'lucide-react';
+import { AudioEditor } from './components/AudioEditor';
 import { BaseHubModal } from './components/BaseHubModal';
 import { EnemyEditor } from './components/EnemyEditor';
 import { HandoffPromptPanel } from './components/HandoffPromptPanel';
 import { MapEditor } from './components/MapEditor';
 import { MenuModal, MenuTab } from './components/MenuModal';
-import { shouldShowTouchControls, TouchControls } from './components/TouchControls';
+import { detectDevicePlatform, shouldShowTouchControls, TouchControls } from './components/TouchControls';
 import { WeaponEditor } from './components/WeaponEditor';
 import { WeaponIconSvg } from './components/WeaponIconSvg';
 import { BODY_CLASS_BASE, getWeaponById } from './game/catalog';
@@ -20,9 +21,25 @@ import {
   loadAndVerifyEncryptedState,
   loadAuditLogs,
 } from './game/cryptoSave';
+import { bgmFX } from './game/bgm';
 import { GameEngine } from './game/engine';
+import {
+  DriveAuthError,
+  DriveUserSummary,
+  hasActiveDriveToken,
+  loadTextFromDrive,
+  saveTextToDrive,
+  signInForGoogleDrive,
+  signOutGoogleDrive,
+  subscribeDriveAuth,
+} from './game/googleDrive';
 import { isStageUnlocked } from './game/mapGen';
-import { createDefaultProfile, grantEquipmentToProfile, normalizeProfile } from './game/profile';
+import {
+  createDefaultProfile,
+  grantEquipmentToProfile,
+  normalizeProfile,
+  recordStageScore,
+} from './game/profile';
 import {
   AmmoElement,
   CreatorWorkspaceTab,
@@ -35,6 +52,7 @@ import {
   PlayerProfile,
   SaveAuditLog,
   SavePayload,
+  TouchMode,
 } from './game/types';
 
 const SHARED_PLAYER_URL = 'https://tanshin-yusha.vercel.app';
@@ -54,11 +72,11 @@ const DEFAULT_CONFIG: GameConfig = {
   difficultyKey: 'VeryEasy',
   shuraMultiplier: 64,
   soundEnabled: true,
-  bgmVolume: 0.35,
+  bgmVolume: 0.7,
   bgmMuted: false,
   zoom: 1.0,
   allWeaponsUnlocked: false,
-  showGridHeaders: true,
+  showGridHeaders: false,
   showAirLayer: true,
   showGroundLayer: true,
   showUndergroundLayer: true,
@@ -156,9 +174,31 @@ export default function App() {
   const [previewPlayerMode, setPreviewPlayerMode] = useState(false);
   const isCreatorMode = isCreatorHost && !forcePlayQuery && !previewPlayerMode;
   const [workspaceTab, setWorkspaceTab] = useState<CreatorWorkspaceTab>('game');
+  const [minimapMode, setMinimapMode] = useState<'solid' | 'translucent' | 'hidden'>(() => {
+    try {
+      const saved = window.localStorage.getItem('sheetant_minimap_mode');
+      if (saved === 'solid' || saved === 'translucent' || saved === 'hidden') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'solid';
+  });
+
+  const handleSetMinimapMode = useCallback((mode: 'solid' | 'translucent' | 'hidden') => {
+    setMinimapMode(mode);
+    try {
+      window.localStorage.setItem('sheetant_minimap_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuTab, setMenuTab] = useState<MenuTab>('params');
+  const menuOpenRef = useRef(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsNote, setFsNote] = useState('');
+  const [detectedPlatform] = useState<'pc' | 'touch'>(() => detectDevicePlatform());
   const [envelope, setEnvelope] = useState<EncryptedEnvelope | null>(() => getRawEnvelope());
   const [saveText, setSaveText] = useState<string>(() => {
     const raw = getRawEnvelope();
@@ -170,6 +210,66 @@ export default function App() {
     logsRef.current = loaded;
     return loaded;
   });
+
+  // Google Drive Cloud Save/Load (in-memory access token only; optional)
+  const [driveUser, setDriveUser] = useState<DriveUserSummary | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveStatus, setDriveStatus] = useState('');
+  const [driveError, setDriveError] = useState('');
+  const [driveLastSavedAt, setDriveLastSavedAt] = useState('');
+
+  useEffect(() => {
+    return subscribeDriveAuth((u) => {
+      setDriveUser(u);
+      if (!u) {
+        setDriveStatus('');
+        setDriveError('');
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    menuOpenRef.current = menuOpen;
+  }, [menuOpen]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Ensure Web Audio BGM context unlocks reliably on first interaction (Chrome/iframe policy)
+  useEffect(() => {
+    const unlockAudio = () => {
+      bgmFX.unlock();
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    setFsNote('');
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        const target = document.documentElement;
+        if (!target.requestFullscreen) {
+          setFsNote('この環境ではフルスクリーン非対応です。ウェブアプリURLから開いてください。');
+          return;
+        }
+        await target.requestFullscreen();
+      }
+    } catch {
+      setFsNote('埋め込み画面の制限で切り替えできませんでした。ウェブアプリURLから開くと全画面表示できます。');
+    }
+  }, []);
 
   useEffect(() => {
     profileRef.current = profile;
@@ -207,6 +307,7 @@ export default function App() {
         };
       });
 
+      let isNewBest = false;
       if (result.outcome === 'VICTORY') {
         if (!updatedProfile.clearedStageIds.includes(result.stageId)) {
           updatedProfile = {
@@ -214,10 +315,45 @@ export default function App() {
             clearedStageIds: [...updatedProfile.clearedStageIds, result.stageId],
           };
         }
+        if (result.score) {
+          const scored = recordStageScore(updatedProfile, result.score);
+          updatedProfile = scored.profile;
+          isNewBest = scored.isNewBest;
+        }
       }
 
       handleUpdateProfile(updatedProfile);
-      setMissionResult({ ...result, entries: resolvedEntries });
+      setMissionResult({ ...result, entries: resolvedEntries, isNewBest });
+
+      // Opt-in Google Drive auto-save after mission completion (strictly when connected with active token)
+      if (
+        updatedProfile.driveAutoSync !== false &&
+        hasActiveDriveToken() &&
+        engineRef.current
+      ) {
+        void (async () => {
+          try {
+            const enriched: SavePayload = {
+              ...engineRef.current!.getSavePayload(),
+              profile: updatedProfile,
+            };
+            const exported = await exportEncryptedSaveText(enriched);
+            setEnvelope(exported.envelope);
+            setSaveText(exported.saveText);
+            const saved = await saveTextToDrive(exported.saveText);
+            setDriveLastSavedAt(saved.modifiedTime);
+            setDriveStatus('Googleドライブへ自動セーブしました');
+            setDriveError('');
+          } catch (err) {
+            if (err instanceof DriveAuthError && err.isAuthExpired) {
+              setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
+            }
+            setDriveError(
+              err instanceof Error ? `自動セーブ失敗: ${err.message}` : '自動セーブに失敗しました'
+            );
+          }
+        })();
+      }
     },
     [handleUpdateProfile]
   );
@@ -287,6 +423,114 @@ export default function App() {
       return false;
     },
     [pushLog]
+  );
+
+  const handleDriveSave = useCallback(async () => {
+    if (!engineRef.current) return;
+    setDriveBusy(true);
+    setDriveError('');
+    setDriveStatus('');
+    try {
+      const enriched: SavePayload = {
+        ...engineRef.current.getSavePayload(),
+        profile: profileRef.current,
+      };
+      const exported = await exportEncryptedSaveText(enriched);
+      setEnvelope(exported.envelope);
+      setSaveText(exported.saveText);
+      const saved = await saveTextToDrive(exported.saveText);
+      setDriveLastSavedAt(saved.modifiedTime);
+      setDriveStatus(
+        saved.created
+          ? 'Googleドライブにセーブファイルを新規作成しました'
+          : 'Googleドライブのセーブデータを上書き保存しました'
+      );
+      pushLog('SAVE', 'Googleドライブ保存完了', `modified=${saved.modifiedTime}`);
+    } catch (err) {
+      if (err instanceof DriveAuthError && err.isAuthExpired) {
+        setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
+      }
+      setDriveError(err instanceof Error ? err.message : 'Googleドライブ保存に失敗しました');
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [pushLog]);
+
+  const handleDriveLoad = useCallback(async () => {
+    setDriveBusy(true);
+    setDriveError('');
+    setDriveStatus('');
+    try {
+      const loaded = await loadTextFromDrive();
+      if (!loaded) {
+        setDriveStatus('Googleドライブにセーブファイルがまだありません');
+        return;
+      }
+      const ok = await handleImportSaveText(loaded.text);
+      if (ok) {
+        setDriveLastSavedAt(loaded.modifiedTime);
+        setDriveStatus('Googleドライブからセーブデータを読み込みました');
+      } else {
+        setDriveError('ドライブ上のセーブファイルの検証に失敗しました');
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthError && err.isAuthExpired) {
+        setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
+      }
+      setDriveError(err instanceof Error ? err.message : 'Googleドライブ読込に失敗しました');
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [handleImportSaveText]);
+
+  const handleDriveSignIn = useCallback(async () => {
+    setDriveBusy(true);
+    setDriveError('');
+    setDriveStatus('');
+    try {
+      const user = await signInForGoogleDrive();
+      setDriveUser(user);
+      setDriveStatus('Googleドライブと接続しました');
+      // If auto-sync is enabled, check & auto-load existing Drive save once on sign-in
+      if (profileRef.current.driveAutoSync !== false) {
+        const loaded = await loadTextFromDrive();
+        if (loaded) {
+          const ok = await handleImportSaveText(loaded.text);
+          if (ok) {
+            setDriveLastSavedAt(loaded.modifiedTime);
+            setDriveStatus('Googleドライブから最新のセーブデータを自動読み込みしました');
+          }
+        } else {
+          setDriveStatus('接続完了（ドライブ上にまだセーブはありません）');
+        }
+      }
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Googleログインに失敗しました');
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [handleImportSaveText]);
+
+  const handleDriveSignOut = useCallback(async () => {
+    setDriveBusy(true);
+    try {
+      await signOutGoogleDrive();
+      setDriveUser(null);
+      setDriveStatus('Googleドライブ連携を解除しました');
+      setDriveError('');
+    } finally {
+      setDriveBusy(false);
+    }
+  }, []);
+
+  const handleToggleDriveAutoSync = useCallback(
+    (next: boolean) => {
+      handleUpdateProfile({ ...profileRef.current, driveAutoSync: next });
+      setDriveStatus(
+        next ? '自動セーブ／自動ロードを有効にしました' : '自動セーブ／自動ロードを無効にしました'
+      );
+    },
+    [handleUpdateProfile]
   );
 
   const handleVerifySave = useCallback(async () => {
@@ -360,7 +604,13 @@ export default function App() {
       const menuCode = profileRef.current.keyBindings.menu;
       if (e.code === menuCode || e.code === 'Escape') {
         const curPhase = engine.getPhase();
-        if (curPhase === 'TITLE' || curPhase === 'HUB') return;
+        if (curPhase === 'TITLE' || curPhase === 'HUB') {
+          if (menuOpenRef.current) {
+            e.preventDefault();
+            setMenuOpen(false);
+          }
+          return;
+        }
         e.preventDefault();
         setMenuOpen((prev) => {
           const next = !prev;
@@ -388,8 +638,12 @@ export default function App() {
   }, [performEncryptedSave, handleMissionEnd]);
 
   useEffect(() => {
-    engineRef.current?.setMinimapCanvas(minimapCanvasRef.current);
-  }, []);
+    if (minimapMode !== 'hidden') {
+      engineRef.current?.setMinimapCanvas(minimapCanvasRef.current);
+    } else {
+      engineRef.current?.setMinimapCanvas(null);
+    }
+  }, [minimapMode, hud.phase]);
 
   const handleOpenMenu = (tab: MenuTab = 'params') => {
     setMenuTab(tab);
@@ -450,12 +704,21 @@ export default function App() {
   const handleTouchToggleLayer = useCallback(() => {
     engineRef.current?.tryToggleLayer();
   }, []);
-  const handleTouchToggleSnipe = useCallback(() => {
-    engineRef.current?.toggleSnipeMode();
-  }, []);
   const handleTouchSetAmmo = useCallback((el: AmmoElement) => {
     engineRef.current?.setAmmoElement(el);
   }, []);
+
+  const handleSetDeviceMode = useCallback(
+    (enabled: TouchMode) => {
+      const nextTouch = {
+        ...DEFAULT_TOUCH_CONFIG,
+        ...(config.touchControls || {}),
+        enabled,
+      };
+      handleUpdateConfig({ touchControls: nextTouch });
+    },
+    [config.touchControls]
+  );
 
   const touchActive = shouldShowTouchControls(config.touchControls);
 
@@ -518,8 +781,8 @@ export default function App() {
   };
 
   return (
-    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900">
-      {/* Creator Mode 5-Screen Workspace Switcher (hidden on shared player URL!) */}
+    <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-slate-50 text-slate-900">
+      {/* Creator Mode 6-Screen Workspace Switcher (hidden on shared player URL!) */}
       {isCreatorMode && (
         <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-slate-300 bg-slate-900 px-3 text-xs text-slate-200">
           <div className="flex items-center gap-1">
@@ -529,6 +792,7 @@ export default function App() {
                 { id: 'weapons', label: '武器・体設定', icon: Swords },
                 { id: 'enemies', label: '敵設定', icon: Skull },
                 { id: 'map', label: 'マップ作成', icon: MapIcon },
+                { id: 'audio', label: '音源', icon: Volume2 },
                 { id: 'handoff', label: '引き継ぎプロンプト', icon: FileText },
               ] as const
             ).map((t) => {
@@ -582,6 +846,11 @@ export default function App() {
             />
           </div>
         )}
+        {isCreatorMode && workspaceTab === 'audio' && (
+          <div className="absolute inset-0 z-40">
+            <AudioEditor config={config} onUpdateConfig={handleUpdateConfig} />
+          </div>
+        )}
         {isCreatorMode && workspaceTab === 'handoff' && (
           <div className="absolute inset-0 z-40">
             <HandoffPromptPanel
@@ -601,10 +870,14 @@ export default function App() {
             <span className="whitespace-nowrap shrink-0 text-sm font-semibold tracking-tight text-slate-900">
               単身勇者（仮）
             </span>
-            <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
-            <span className="whitespace-nowrap shrink-0 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 tabular-nums">
-              {hud.cellLabel}
-            </span>
+            {config.showGridHeaders && (
+              <>
+                <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap shrink-0 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 tabular-nums">
+                  {hud.cellLabel}
+                </span>
+              </>
+            )}
             {hud.phase === 'PLAYING' && hud.stagePhaseLabel && (
               <span className="hidden xl:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
                 <span>#{hud.stageId} {hud.stagePhaseLabel}</span>
@@ -719,6 +992,25 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => void handleToggleFullscreen()}
+              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors"
+              title={isFullscreen ? 'フルスクリーンを解除' : 'フルスクリーン表示'}
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">解除</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">全画面</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => handleOpenMenu('params')}
               className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors"
             >
@@ -739,16 +1031,12 @@ export default function App() {
             className="block h-full w-full cursor-crosshair touch-none"
           />
 
-          {/* Sniper Scope Active Badge */}
+          {/* Sniper Scope Active Badge (non-blocking indicator while holding attack) */}
           {hud.phase === 'PLAYING' && hud.snipeMode && (
-            <button
-              type="button"
-              onClick={() => engineRef.current?.toggleSnipeMode()}
-              className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-md border border-red-400 bg-red-950/90 px-3 py-1.5 text-xs font-bold text-red-100 shadow-md hover:bg-red-900"
-            >
+            <div className="pointer-events-none absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-md border border-red-400 bg-red-950/90 px-3 py-1.5 text-xs font-bold text-red-100 shadow-md">
               <Crosshair className="h-3.5 w-3.5 text-red-300" />
-              スナイプ中 (V解除)
-            </button>
+              スナイプ中 · 溜め {Math.round((hud.chargeRatio || 0) * 100)}%（離して発射）
+            </div>
           )}
 
           {/* Virtual Touch Controls (Smartphone / Tablet) */}
@@ -774,39 +1062,68 @@ export default function App() {
               onReload={handleTouchReload}
               onSpecial={handleTouchSpecial}
               onToggleLayer={handleTouchToggleLayer}
-              onToggleSnipe={handleTouchToggleSnipe}
               onSetAmmoElement={handleTouchSetAmmo}
             />
           )}
 
+          {/* Mission Objective & Wave Bar (Ep 1-2 Intel / Ep 3 Defense / Ep 6-9 Assault) */}
+          {hud.phase === 'PLAYING' && (hud.objectiveLabel || hud.waveLabel) && (
+            <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 rounded-lg border border-slate-300 bg-white/95 px-4 py-1.5 shadow-sm min-w-[210px]">
+              <div className="flex w-full items-center justify-between gap-3 text-[11px] font-bold text-slate-900">
+                <span>{hud.objectiveLabel || hud.stagePhaseLabel}</span>
+                {hud.waveLabel && (
+                  <span className="font-mono text-[10px] text-orange-700">{hud.waveLabel}</span>
+                )}
+              </div>
+              {typeof hud.objectiveProgress === 'number' && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                  <div
+                    className={`h-full transition-[width] duration-150 ${
+                      hud.phaseKind === 'intel'
+                        ? 'bg-cyan-500'
+                        : hud.phaseKind === 'defense'
+                        ? 'bg-amber-500'
+                        : 'bg-orange-600'
+                    }`}
+                    style={{ width: `${Math.round(hud.objectiveProgress * 100)}%` }}
+                  />
+                </div>
+              )}
+              {hud.phaseKind === 'intel' && (
+                <div className="font-mono text-[10px] text-cyan-800">
+                  撃破 {hud.kills || 0}体 · 発見 {hud.alertsTriggered || 0}回
+                  {(hud.dialogueTotal || 0) > 0 && (
+                    <span className="ml-2 text-amber-800">
+                      · 会話 {hud.dialoguesCollected || 0}/{hud.dialogueTotal}(任意)
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Quiet transient event toast */}
           {hud.phase === 'PLAYING' && hud.statusNote && (
-            <div className="pointer-events-none absolute top-8 left-1/2 -translate-x-1/2 rounded-md border border-slate-300 bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-800 shadow-sm">
+            <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 rounded-md border border-slate-300/80 bg-white/88 px-3 py-1 text-[11px] font-medium text-slate-700 shadow-sm">
               {hud.statusNote}
             </div>
           )}
 
-          {/* Non-blocking auto-fade Operator Callout Toast (Human + Okinawa AI, Stage 11+ or creator preview) */}
+          {/* Subtle non-blocking Operator Callout strip (no bright green frame blocking gameplay) */}
           {hud.phase === 'PLAYING' && hud.operatorCallout && (
             <div
-              className={`pointer-events-none absolute top-16 left-12 max-w-sm rounded-lg border px-3.5 py-2.5 shadow-md transition-opacity duration-300 ${
+              className={`pointer-events-none absolute top-14 left-3 max-w-[260px] rounded border px-2.5 py-1.5 transition-opacity duration-300 ${
                 hud.operatorCallout.speaker === 'human'
-                  ? 'border-emerald-300 bg-white/95 text-slate-900'
-                  : 'border-cyan-300 bg-slate-900/92 text-slate-50'
+                  ? 'border-amber-300/70 bg-amber-50/80 text-slate-800'
+                  : 'border-slate-400/50 bg-slate-900/72 text-slate-100'
               }`}
               style={{
-                opacity: Math.min(1, Math.max(0, hud.operatorCallout.life / 0.8)),
+                opacity: Math.min(0.92, Math.max(0, hud.operatorCallout.life / 0.8)),
               }}
             >
-              <div className="flex items-center justify-between gap-3 text-[10px] font-bold tracking-wide">
-                <span
-                  className={
-                    hud.operatorCallout.speaker === 'human' ? 'text-emerald-700' : 'text-cyan-300'
-                  }
-                >
-                  {hud.operatorCallout.speakerLabel}
-                </span>
-                <span className="font-mono opacity-60">
+              <div className="flex items-center justify-between gap-2 text-[9px] font-semibold tracking-wide opacity-80">
+                <span>{hud.operatorCallout.speakerLabel}</span>
+                <span className="font-mono">
                   {hud.operatorCallout.tag === 'warn'
                     ? 'WARN'
                     : hud.operatorCallout.tag === 'boss_taunt' || hud.operatorCallout.tag === 'boss_equip_react'
@@ -816,7 +1133,7 @@ export default function App() {
                     : 'COMM'}
                 </span>
               </div>
-              <div className="mt-1 text-xs leading-snug">{hud.operatorCallout.text}</div>
+              <div className="mt-0.5 text-[11px] leading-snug">{hud.operatorCallout.text}</div>
             </div>
           )}
 
@@ -854,21 +1171,6 @@ export default function App() {
                         F: 地上へ出る
                       </>
                     )}
-                  </button>
-                )}
-
-                {hud.isSniperEquipped && (
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.toggleSnipeMode()}
-                    className={`pointer-events-auto inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold shadow-sm ${
-                      hud.snipeMode
-                        ? 'border-red-500 bg-red-600 text-white'
-                        : 'border-slate-300 bg-white/95 text-slate-800 hover:bg-slate-50'
-                    }`}
-                  >
-                    <Crosshair className="h-3 w-3" />
-                    V: {hud.snipeMode ? 'スナイプ解除' : 'スナイプモード'}
                   </button>
                 )}
 
@@ -914,32 +1216,78 @@ export default function App() {
                 </div>
               )}
 
-              <div className="hidden sm:block rounded bg-white/90 px-2.5 py-1 text-[11px] text-slate-600 border border-slate-200/80">
-                WASD移動/十字キーorマウス向き/攻撃/Q切替/V狙撃/Rリロード/E特殊/Shift{hud.bodyClass === 'witch' ? '飛翔' : hud.bodyClass === 'thief' ? 'ダッシュ' : '移動'}/F地中/Escメニュー
-              </div>
             </div>
           )}
 
-          {/* Bottom-right live minimap */}
-          <div className="absolute right-3 bottom-3 flex flex-col gap-1 rounded-md border border-slate-300 bg-white/95 p-2 shadow-sm">
-            <canvas
-              ref={minimapCanvasRef}
-              width={136}
-              height={136}
-              className="block rounded-sm border border-slate-200"
-            />
-            <div className="flex items-center justify-between text-[10px] font-mono text-slate-600 tabular-nums">
-              <span>敵 {hud.aliveEnemies}</span>
-              <span>通路 {hud.tunnelCells}</span>
+          {/* Bottom-right live minimap with easy show / translucent / hide toggle */}
+          {minimapMode === 'hidden' ? (
+            <button
+              type="button"
+              onClick={() => handleSetMinimapMode('solid')}
+              className="absolute right-3 bottom-3 inline-flex items-center gap-1 rounded-md border border-slate-300/90 bg-white/85 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm hover:bg-white"
+            >
+              <MapIcon className="h-3.5 w-3.5" />
+              ミニマップ
+            </button>
+          ) : (
+            <div
+              className={`absolute right-3 bottom-3 flex flex-col gap-1 rounded-md border border-slate-300 bg-white/95 p-1.5 shadow-sm transition-opacity ${
+                minimapMode === 'translucent' ? 'opacity-45 hover:opacity-90' : 'opacity-100'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 text-[10px]">
+                <span className="font-semibold text-slate-600">マップ</span>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSetMinimapMode('solid')}
+                    className={`rounded px-1.5 py-0.5 font-medium ${
+                      minimapMode === 'solid'
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    表示
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetMinimapMode('translucent')}
+                    className={`rounded px-1.5 py-0.5 font-medium ${
+                      minimapMode === 'translucent'
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    半透明
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetMinimapMode('hidden')}
+                    className="rounded px-1.5 py-0.5 font-medium text-slate-600 hover:bg-slate-200"
+                  >
+                    隠す
+                  </button>
+                </div>
+              </div>
+              <canvas
+                ref={minimapCanvasRef}
+                width={136}
+                height={136}
+                className="block rounded-sm border border-slate-200"
+              />
+              <div className="flex items-center justify-between text-[10px] font-mono text-slate-600 tabular-nums">
+                <span>敵 {hud.aliveEnemies}</span>
+                <span>通路 {hud.tunnelCells}</span>
+              </div>
+              <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-slate-900" />地</span>
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-blue-600" />空</span>
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-amber-400 border border-amber-700" />現</span>
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-amber-900" />潜</span>
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-red-600" />Boss</span>
+              </div>
             </div>
-            <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
-              <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-slate-900" />地</span>
-              <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-blue-600" />空</span>
-              <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-amber-400 border border-amber-700" />現</span>
-              <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-amber-900" />潜</span>
-              <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-2 bg-red-600" />Boss</span>
-            </div>
-          </div>
+          )}
 
           {/* Ammo Drop Weapon Picker Overlay (only shown when 2+ equipped limited-use weapons need refill!) */}
           {hud.ammoPicker && (
@@ -1007,6 +1355,68 @@ export default function App() {
                   </button>
                 </div>
 
+                {/* Device Mode Selector (PC vs Smartphone/Tablet) */}
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-700">操作デバイス</span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      自動判定: {detectedPlatform === 'touch' ? 'スマホ・タブレット' : 'パソコン'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'auto', label: '自動', icon: null },
+                        { id: 'off', label: 'パソコン', icon: Monitor },
+                        { id: 'on', label: 'スマホ等', icon: Smartphone },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = (config.touchControls?.enabled ?? 'auto') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSetDeviceMode(opt.id)}
+                          className={`inline-flex items-center justify-center gap-1 rounded border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {Icon && <Icon className="h-3.5 w-3.5" />}
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    ※Chromebook等はキーボード・トラックパッドがあれば「パソコン」として判定します。
+                  </p>
+                </div>
+
+                {/* Fullscreen toggle directly on Title screen */}
+                <div className="flex flex-col items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFullscreen()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors"
+                  >
+                    {isFullscreen ? (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5" />
+                        フルスクリーン解除
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        フルスクリーン表示
+                      </>
+                    )}
+                  </button>
+                  {fsNote && <p className="text-[11px] text-amber-800">{fsNote}</p>}
+                </div>
+
                 {isCreatorMode && (
                   <div className="pt-2 border-t border-slate-200 flex items-center justify-center gap-4 text-xs">
                     <button
@@ -1052,6 +1462,68 @@ export default function App() {
                     ステージ{hud.stageId} · 難易度 {hud.difficultyKey} ({hud.effectiveMultiplier}×)
                   </p>
                 </div>
+
+                {/* Clear Score Breakdown */}
+                {hud.phase === 'VICTORY' && missionResult?.score && (
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between border-b border-indigo-200 pb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-700 font-mono text-base font-black text-white">
+                          {missionResult.score.rank}
+                        </span>
+                        <div>
+                          <div className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                            {missionResult.score.totalScore.toLocaleString()} pt
+                          </div>
+                          <div className="text-[10px] text-slate-600">
+                            クリア時間 {missionResult.score.clearTimeSec.toFixed(1)} 秒
+                          </div>
+                        </div>
+                      </div>
+                      {missionResult.isNewBest && (
+                        <span className="rounded bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-900">
+                          NEW BEST
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[11px] tabular-nums text-slate-700">
+                      <div className="flex justify-between">
+                        <span>タイムボーナス</span>
+                        <span className="text-emerald-700">+{missionResult.score.timeBonus}</span>
+                      </div>
+                      {missionResult.score.phaseKind === 'intel' && (
+                        <div className="flex justify-between">
+                          <span>潜入評価（撃破{missionResult.score.kills}）</span>
+                          <span className="text-cyan-700 font-bold">+{missionResult.score.stealthBonus}</span>
+                        </div>
+                      )}
+                      {(missionResult.score.dialogueTotal || 0) > 0 && (
+                        <div className="flex justify-between">
+                          <span>会話回収 ({missionResult.score.dialoguesCollected || 0}/{missionResult.score.dialogueTotal})</span>
+                          <span className="text-amber-700 font-bold">+{missionResult.score.dialogueBonus || 0}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <span>使用弾数 ({missionResult.score.shotsFired}発)</span>
+                        <span className="text-rose-700">-{missionResult.score.ammoPenalty}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>被ダメージ ({missionResult.score.damageTaken})</span>
+                        <span className="text-rose-700">-{missionResult.score.damagePenalty}</span>
+                      </div>
+                      {missionResult.score.mpUsed > 0 && (
+                        <div className="flex justify-between">
+                          <span>消費MP ({missionResult.score.mpUsed})</span>
+                          <span className="text-rose-700">-{missionResult.score.mpPenalty}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <span>発見回数 ({missionResult.score.alertsTriggered}回)</span>
+                        <span className="text-rose-700">-{missionResult.score.alertPenalty}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {missionResult && missionResult.entries.length > 0 && (
                   <div className="max-h-48 overflow-y-auto rounded-md border border-slate-200 divide-y divide-slate-100 sheet-scroll">
@@ -1118,7 +1590,12 @@ export default function App() {
             }}
             onOpenSaveImport={() => handleOpenMenu('crypto')}
             onOpenCreatorMenu={() => handleOpenMenu('checks')}
+            onOpenMenu={() => handleOpenMenu('params')}
             onReturnToTitle={handleReturnToTitle}
+            isFullscreen={isFullscreen}
+            fsNote={fsNote}
+            onToggleFullscreen={() => void handleToggleFullscreen()}
+            menuOpen={menuOpen}
           />
         </div>
       )}
@@ -1169,6 +1646,20 @@ export default function App() {
           void handleInjectTamper();
         }}
         onClearSave={handleClearSave}
+        isFullscreen={isFullscreen}
+        fsNote={fsNote}
+        onToggleFullscreen={() => void handleToggleFullscreen()}
+        driveUser={driveUser}
+        driveAutoSync={profile.driveAutoSync !== false}
+        driveBusy={driveBusy}
+        driveStatus={driveStatus}
+        driveError={driveError}
+        driveLastSavedAt={driveLastSavedAt}
+        onDriveSignIn={() => void handleDriveSignIn()}
+        onDriveSignOut={() => void handleDriveSignOut()}
+        onDriveSave={() => void handleDriveSave()}
+        onDriveLoad={() => void handleDriveLoad()}
+        onToggleDriveAutoSync={handleToggleDriveAutoSync}
       />
       </div>
     </div>

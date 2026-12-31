@@ -48,14 +48,47 @@ export const TOUCH_PRESET_VALUES: Record<TouchLayoutPreset, Partial<TouchControl
   },
 };
 
-export function detectIsTouchDevice(): boolean {
-  if (typeof window === 'undefined') return false;
-  const coarse =
+export function detectDevicePlatform(): 'pc' | 'touch' {
+  if (typeof window === 'undefined') return 'pc';
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isChromeOS = /\bCrOS\b/i.test(ua);
+  const isIPadOS =
+    /\bMacintosh\b/i.test(ua) &&
+    typeof navigator !== 'undefined' &&
+    navigator.maxTouchPoints > 1 &&
+    !isChromeOS;
+  const isMobileUA =
+    isIPadOS ||
+    /\b(iPhone|iPod|iPad|Android.*Mobile|Windows Phone)\b/i.test(ua) ||
+    (/\bAndroid\b/i.test(ua) && !isChromeOS);
+
+  const finePointer =
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
+  const canHover =
+    typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover)').matches;
+  const coarsePointer =
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-  const hasTouch =
-    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
-    'ontouchstart' in window;
-  return coarse || hasTouch;
+
+  // Phones & dedicated tablets (including iPadOS) -> touch
+  if (isMobileUA && !(finePointer && canHover)) {
+    return 'touch';
+  }
+  // Chromebooks & touchscreen Windows/Mac laptops with trackpad/mouse -> PC
+  if (isChromeOS) {
+    return coarsePointer && !canHover ? 'touch' : 'pc';
+  }
+  if (finePointer && canHover) {
+    return 'pc';
+  }
+  // Touch-only devices without fine hover pointer
+  if (coarsePointer && !canHover) {
+    return 'touch';
+  }
+  return 'pc';
+}
+
+export function detectIsTouchDevice(): boolean {
+  return detectDevicePlatform() === 'touch';
 }
 
 export function shouldShowTouchControls(cfg?: TouchControlConfig): boolean {
@@ -84,7 +117,6 @@ interface TouchControlsProps {
   onReload: () => void;
   onSpecial: () => void;
   onToggleLayer: () => void;
-  onToggleSnipe: () => void;
   onSetAmmoElement: (el: AmmoElement) => void;
 }
 
@@ -119,7 +151,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onReload,
   onSpecial,
   onToggleLayer,
-  onToggleSnipe,
   onSetAmmoElement,
 }) => {
   const isLeftHanded = config.preset === 'left_handed';
@@ -381,24 +412,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
         {/* Sub Buttons Grid */}
         <div className="flex flex-wrap justify-end gap-1.5 max-w-[220px]">
-          {isSniperEquipped && (
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleSnipe();
-              }}
-              style={{ width: subSize, height: subSize }}
-              className={`flex flex-col items-center justify-center rounded-full border-2 text-[10px] font-bold leading-tight shadow ${
-                snipeMode
-                  ? 'border-red-300 bg-red-600 text-white'
-                  : 'border-slate-300 bg-slate-900/80 text-white'
-              }`}
-            >
-              <span>ｽﾅｲﾌﾟ</span>
-            </button>
-          )}
-
           {canToggleHole && (
             <button
               type="button"
@@ -537,11 +550,17 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           }`}
         >
           <span className="text-[11px] leading-none">
-            {isCharging ? `${Math.round(chargeRatio * 100)}%` : '攻撃'}
+            {isCharging
+              ? isSniperEquipped || snipeMode
+                ? `狙撃${Math.round(chargeRatio * 100)}%`
+                : `${Math.round(chargeRatio * 100)}%`
+              : isSniperEquipped
+              ? '狙撃'
+              : '攻撃'}
           </span>
           {!isCharging && (
             <span className="mt-0.5 text-[8px] font-medium opacity-85 leading-none">
-              向き
+              {isSniperEquipped ? '長押狙' : '向き'}
             </span>
           )}
         </div>

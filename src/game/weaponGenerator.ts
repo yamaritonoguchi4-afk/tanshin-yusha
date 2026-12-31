@@ -477,7 +477,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     knockback: 10.0,
     chargeTime: 1.15,
     chargeEffect: 'power_range',
-    chargeDescription: '溜めで精密収束し威力と射程を大幅増幅',
+    chargeDescription: '溜め中スナイプモード（ズーム・射程+45%・威力+35%・貫通3体）',
     mpCost: 0,
     weight: 6,
     allowedClasses: ['knight', 'thief'],

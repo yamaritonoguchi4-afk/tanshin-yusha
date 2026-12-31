@@ -2,14 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Play, Save, Trash2 } from 'lucide-react';
 import { deleteCustomMap, getCustomMap, saveCustomMap } from '../game/editorStore';
 import { generateAntNestWorld } from '../game/mapGen';
+import { getStageIntel } from '../game/regions';
 import {
-  BOSS_CELL,
   CustomMapData,
   CustomMapEntity,
+  DataServerObjective,
   EnemyRole,
   Layer,
   MAP_SIZE,
-  MID_BOSS_CELL,
+  NpcUnit,
   START_CELL,
 } from '../game/types';
 
@@ -59,9 +60,13 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
   const [startPos, setStartPos] = useState<{ x: number; y: number }>({ ...START_CELL });
   const [statusMsg, setStatusMsg] = useState('');
   const [isDrawing, setIsDrawing] = useState(false);
+  const [previewNpcs, setPreviewNpcs] = useState<NpcUnit[]>([]);
+  const [previewServer, setPreviewServer] = useState<DataServerObjective | null>(null);
+  const intel = getStageIntel(stageId);
 
   const loadFromAntNestPreset = useCallback((sid: number) => {
-    const world = generateAntNestWorld(1, 20261227 + sid * 97);
+    const world = generateAntNestWorld(1, 20261227 + sid * 97, sid);
+    const stageInfo = getStageIntel(sid);
     const wSet = new Set<number>();
     const hwSet = new Set<number>();
     const eMap = new Map<number, CustomMapEntity>();
@@ -88,12 +93,18 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
     setWalls(wSet);
     setHighWalls(hwSet);
     setEntities(eMap);
-    setStartPos({ ...START_CELL });
-    setMapName(sid === 1 ? '軍隊アリの巣・外縁' : `ステージ ${sid} カスタム`);
-    setStatusMsg(`プリセット読込完了 (黒壁:${wSet.size} / 青壁:${hwSet.size} / 敵:${eMap.size})`);
+    setStartPos({ ...world.startPos });
+    setPreviewNpcs(world.npcs);
+    setPreviewServer(world.dataServer);
+    setMapName(`${stageInfo.region.themeLabel} #${sid}（${stageInfo.phaseLabel}）`);
+    setStatusMsg(
+      `Stage ${sid} コンセプト生成 (低壁:${wSet.size} / 高壁:${hwSet.size} / 敵:${eMap.size}${
+        world.npcs.length ? ` / NPC:${world.npcs.length}` : ''
+      }${world.dataServer ? ' / サーバーあり' : ''})`
+    );
   }, []);
 
-  // Load saved custom map (or preset for Stage 1) when stageId changes
+  // Load saved custom map or real concept-generated map for ALL 100 stages (#1..#100)
   useEffect(() => {
     const saved = getCustomMap(stageId);
     if (saved) {
@@ -108,38 +119,11 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
         eMap.set(gy * MAP_SIZE + gx, ent);
       }
       setEntities(eMap);
-      setStatusMsg(`保存済みマップを読込 (Stage ${stageId})`);
-    } else if (stageId === 1) {
-      loadFromAntNestPreset(1);
+      setPreviewNpcs([]);
+      setPreviewServer(null);
+      setStatusMsg(`保存済みカスタムマップを読込 (Stage ${stageId})`);
     } else {
-      // Minimal blank framed arena
-      const wSet = new Set<number>();
-      for (let i = 1; i < MAP_SIZE - 1; i++) {
-        wSet.add(1 * MAP_SIZE + i);
-        wSet.add((MAP_SIZE - 2) * MAP_SIZE + i);
-        wSet.add(i * MAP_SIZE + 1);
-        wSet.add(i * MAP_SIZE + (MAP_SIZE - 2));
-      }
-      const eMap = new Map<number, CustomMapEntity>();
-      eMap.set(MID_BOSS_CELL.y * MAP_SIZE + MID_BOSS_CELL.x, {
-        id: 1,
-        role: 'mid_boss',
-        homeLayer: 'ground',
-        x: MID_BOSS_CELL.x + 0.5,
-        y: MID_BOSS_CELL.y + 0.5,
-      });
-      eMap.set(BOSS_CELL.y * MAP_SIZE + BOSS_CELL.x, {
-        id: 2,
-        role: 'boss',
-        homeLayer: 'ground',
-        x: BOSS_CELL.x + 0.5,
-        y: BOSS_CELL.y + 0.5,
-      });
-      setWalls(wSet);
-      setEntities(eMap);
-      setStartPos({ ...START_CELL });
-      setMapName(`ステージ ${stageId}`);
-      setStatusMsg(`新規空白マップ (Stage ${stageId})`);
+      loadFromAntNestPreset(stageId);
     }
   }, [stageId, loadFromAntNestPreset]);
 
@@ -212,13 +196,44 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
       }
     });
 
+    // Data Server / Data Center objective preview marker
+    if (previewServer) {
+      const sx = Math.floor(previewServer.x) * cellPx;
+      const sy = Math.floor(previewServer.y) * cellPx;
+      ctx.fillStyle = previewServer.mode === 'defend' ? '#f59e0b' : '#06b6d4';
+      ctx.fillRect(sx - cellPx * 0.6, sy - cellPx * 0.6, cellPx * 2.2, cellPx * 2.2);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sx - cellPx * 0.6, sy - cellPx * 0.6, cellPx * 2.2, cellPx * 2.2);
+    }
+
+    // Resident NPC preview markers (amber for optional bonus dialogue units)
+    for (const npc of previewNpcs) {
+      const nx = npc.x * cellPx;
+      const ny = npc.y * cellPx;
+      const isBonus = Boolean(npc.bonusPoints);
+      ctx.fillStyle = isBonus ? '#f59e0b' : '#10b981';
+      ctx.beginPath();
+      ctx.arc(nx, ny, Math.max(3, cellPx * 0.65), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      if (isBonus && cellPx >= 6) {
+        ctx.fillStyle = '#92400e';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`+${npc.bonusPoints}`, nx, ny - cellPx * 0.9);
+      }
+    }
+
     // Start marker
     ctx.fillStyle = '#16a34a';
     ctx.fillRect(startPos.x * cellPx, startPos.y * cellPx, cellPx, cellPx);
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(startPos.x * cellPx, startPos.y * cellPx, cellPx, cellPx);
-  }, [walls, highWalls, entities, startPos, cellPx]);
+  }, [walls, highWalls, entities, startPos, cellPx, previewNpcs, previewServer]);
 
   const applyBrushAt = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -375,12 +390,15 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
             className="w-48 rounded border border-slate-300 bg-white px-2 py-1"
             placeholder="マップ名"
           />
+          <span className="rounded border border-slate-200 bg-slate-100 px-2 py-1 font-bold text-slate-700">
+            {intel.region.themeLabel} / 第{intel.episodeInRegion}話：{intel.phaseLabel}
+          </span>
           <button
             type="button"
             onClick={() => loadFromAntNestPreset(stageId)}
             className="rounded border border-slate-300 bg-slate-100 px-2 py-1 font-medium hover:bg-slate-200"
           >
-            アリの巣生成
+            コンセプト再生成
           </button>
           <button
             type="button"
@@ -507,8 +525,10 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
 
           <div className="rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-600 space-y-1">
             <div>サイズ: 120×120</div>
-            <div>壁ユニット: {walls.size}</div>
+            <div>形式: {intel.phaseLabel}</div>
+            <div>低壁: {walls.size} / 高壁: {highWalls.size}</div>
             <div>移動敵: {entities.size}</div>
+            <div>NPC: {previewNpcs.length} / サーバー: {previewServer ? (previewServer.mode === 'defend' ? '防衛' : '収集') : 'なし'}</div>
             <div>START: ({startPos.x}, {startPos.y})</div>
           </div>
         </div>

@@ -8,7 +8,7 @@ import {
   SPECIAL_CATALOG,
   WEAPON_CATALOG,
 } from './catalog';
-import { BodyClass, DEFAULT_KEY_BINDINGS, PlayerProfile } from './types';
+import { BodyClass, DEFAULT_KEY_BINDINGS, PlayerProfile, ScoreBreakdown, StageScoreRecord } from './types';
 
 export function createDefaultProfile(): PlayerProfile {
   const ownedWeapons: Record<string, number> = {};
@@ -119,6 +119,39 @@ export function normalizeProfile(raw?: Partial<PlayerProfile> | null): PlayerPro
           subBtnOffsetY: Math.max(-120, Math.min(80, Number(raw.touchControls.subBtnOffsetY) || 0)),
         }
       : undefined,
+    stageScores:
+      raw.stageScores && typeof raw.stageScores === 'object' ? { ...raw.stageScores } : {},
+    driveAutoSync: typeof raw.driveAutoSync === 'boolean' ? raw.driveAutoSync : true,
+  };
+}
+
+export function recordStageScore(
+  profile: PlayerProfile,
+  breakdown: ScoreBreakdown
+): { profile: PlayerProfile; isNewBest: boolean } {
+  const prevScores = profile.stageScores || {};
+  const existing: StageScoreRecord | undefined = prevScores[breakdown.stageId];
+  const isNewBest = !existing || breakdown.totalScore > existing.bestScore;
+  const mergedHistory = [...(existing?.history || []), breakdown]
+    .sort((a, b) => b.totalScore - a.totalScore || a.clearTimeSec - b.clearTimeSec)
+    .slice(0, 8);
+  const nextRecord: StageScoreRecord = {
+    bestScore: existing ? Math.max(existing.bestScore, breakdown.totalScore) : breakdown.totalScore,
+    bestRank: isNewBest ? breakdown.rank : existing!.bestRank,
+    bestTimeSec: existing ? Math.min(existing.bestTimeSec, breakdown.clearTimeSec) : breakdown.clearTimeSec,
+    minKills: existing ? Math.min(existing.minKills, breakdown.kills) : breakdown.kills,
+    plays: (existing?.plays || 0) + 1,
+    history: mergedHistory,
+  };
+  return {
+    profile: {
+      ...profile,
+      stageScores: {
+        ...prevScores,
+        [breakdown.stageId]: nextRecord,
+      },
+    },
+    isNewBest,
   };
 }
 

@@ -48,7 +48,7 @@ export type ChargeEffectType =
 
 export type HitElement = AmmoElement | 'none';
 
-export type CreatorWorkspaceTab = 'game' | 'weapons' | 'enemies' | 'map' | 'handoff';
+export type CreatorWorkspaceTab = 'game' | 'weapons' | 'enemies' | 'map' | 'audio' | 'handoff';
 
 export interface EnemyRoleStats {
   baseHp: number;
@@ -167,7 +167,83 @@ export type EnemyState =
 
 export type BurrowState = 'burrowed' | 'telegraphing' | 'surfaced';
 
-export type StagePhaseKind = 'infiltration' | 'defense' | 'allout' | 'boss_duel';
+export type StagePhaseKind =
+  | 'intel'
+  | 'defense'
+  | 'approach'
+  | 'assault_kill_wave'
+  | 'assault_timed_wave'
+  | 'boss_duel';
+
+export interface NpcUnit {
+  id: number;
+  x: number;
+  y: number;
+  homeX?: number;
+  homeY?: number;
+  wanderAngle?: number;
+  wanderTimer?: number;
+  walkPhase?: number;
+  label: string;
+  emotion: string;
+  line: string;
+  spoken: boolean;
+  bonusPoints?: number;
+  collected?: boolean;
+}
+
+export interface DataServerObjective {
+  x: number;
+  y: number;
+  radius: number;
+  progress: number; // 0..targetTime
+  targetTime: number;
+  mode: 'collect' | 'defend';
+  completed: boolean;
+  label: string;
+}
+
+export interface WaveConfig {
+  mode: 'none' | 'kill' | 'timed';
+  maxWaves: number;
+  enemiesPerWave: number;
+  intervalSec: number; // Used for timed wave mode
+  targetDefeats: number; // Total enemies to defeat to clear assault stages
+}
+
+export type ScoreRank = 'S' | 'A' | 'B' | 'C';
+
+export interface ScoreBreakdown {
+  stageId: number;
+  phaseKind: StagePhaseKind;
+  totalScore: number;
+  rank: ScoreRank;
+  clearTimeSec: number;
+  kills: number;
+  stealthBonus: number;
+  timeBonus: number;
+  shotsFired: number;
+  ammoPenalty: number;
+  damageTaken: number;
+  damagePenalty: number;
+  mpUsed: number;
+  mpPenalty: number;
+  alertsTriggered: number;
+  alertPenalty: number;
+  dialogueBonus?: number;
+  dialoguesCollected?: number;
+  dialogueTotal?: number;
+  achievedAt: string;
+}
+
+export interface StageScoreRecord {
+  bestScore: number;
+  bestRank: ScoreRank;
+  bestTimeSec: number;
+  minKills: number;
+  plays: number;
+  history: ScoreBreakdown[];
+}
 
 export interface OperatorCallout {
   id: number;
@@ -304,6 +380,8 @@ export interface MissionResult {
   stageId: number;
   recoveryRatePct: number;
   entries: MissionLootEntry[];
+  score?: ScoreBreakdown;
+  isNewBest?: boolean;
 }
 
 export interface AmmoPickerState {
@@ -434,6 +512,8 @@ export interface PlayerProfile {
   operatorLogs?: OperatorLogEntry[];
   hiddenBalanceBias?: number; // Secretly tuned by Okinawa AI operator from collected logs
   touchControls?: TouchControlConfig;
+  stageScores?: Record<number, StageScoreRecord>;
+  driveAutoSync?: boolean;
 }
 
 export interface GameConfig {
@@ -551,6 +631,19 @@ export interface HudSnapshot {
   bgmTrackLabel?: string;
   snipeMode?: boolean;
   isSniperEquipped?: boolean;
+  phaseKind?: StagePhaseKind;
+  objectiveLabel?: string;
+  objectiveProgress?: number; // 0..1
+  waveLabel?: string;
+  activeNpcLine?: { label: string; text: string; bonusPoints?: number; justCollected?: boolean } | null;
+  dialoguesCollected?: number;
+  dialogueTotal?: number;
+  missionElapsedSec?: number;
+  shotsFired?: number;
+  damageTaken?: number;
+  mpUsed?: number;
+  alertsTriggered?: number;
+  kills?: number;
   verification: VerificationStats;
 }
 

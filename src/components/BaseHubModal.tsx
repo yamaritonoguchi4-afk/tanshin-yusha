@@ -4,14 +4,18 @@ import {
   Check,
   Database,
   Lock,
+  Maximize2,
+  Minimize2,
   Play,
   RotateCcw,
   Shield,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Square,
   Swords,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +33,7 @@ import {
   WEAPON_ARCHETYPE_LIST,
   WEAPON_CATALOG,
 } from '../game/catalog';
+import { BGM_TRACK_LIST, bgmFX } from '../game/bgm';
 import { getCustomMap } from '../game/editorStore';
 import { buildStagePreviewData, isStageUnlocked } from '../game/mapGen';
 import {
@@ -36,7 +41,7 @@ import {
   getStageIntel,
   REGION_DEFS,
 } from '../game/regions';
-import { TOUCH_PRESET_VALUES } from './TouchControls';
+import { detectDevicePlatform, TOUCH_PRESET_VALUES } from './TouchControls';
 import { WeaponIconSvg } from './WeaponIconSvg';
 import {
   computeMaxHpFromProfile,
@@ -57,7 +62,7 @@ import {
   TouchMode,
 } from '../game/types';
 
-type HubTab = 'home' | 'missions' | 'briefing' | 'equipment' | 'config';
+type HubTab = 'home' | 'missions' | 'briefing' | 'equipment' | 'ranking' | 'config';
 type EquipSubTab = 'weapon' | 'armor' | 'special';
 
 const StagePreviewCanvas: React.FC<{
@@ -138,9 +143,8 @@ const KEY_LABELS: Array<{ key: keyof KeyBindings; label: string }> = [
   { key: 'moveDown', label: '移動（下）' },
   { key: 'moveLeft', label: '移動（左）' },
   { key: 'moveRight', label: '移動（右）' },
-  { key: 'attack', label: '攻撃（左クリック併用）' },
+  { key: 'attack', label: '攻撃 / スナイプ溜め（左クリック併用）' },
   { key: 'switchWeapon', label: '武器切替（右クリック併用）' },
-  { key: 'snipeMode', label: 'スナイプモード切替（中クリック併用）' },
   { key: 'special', label: '特殊兵装' },
   { key: 'actionMove', label: '飛翔 / ダッシュ' },
   { key: 'reload', label: 'リロード' },
@@ -172,7 +176,12 @@ interface BaseHubModalProps {
   onOpenSaveExport: () => void;
   onOpenSaveImport: () => void;
   onOpenCreatorMenu: () => void;
+  onOpenMenu: () => void;
   onReturnToTitle: () => void;
+  isFullscreen: boolean;
+  fsNote: string;
+  onToggleFullscreen: () => void;
+  menuOpen?: boolean;
 }
 
 export const BaseHubModal: React.FC<BaseHubModalProps> = ({
@@ -186,9 +195,15 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   onOpenSaveExport,
   onOpenSaveImport,
   onOpenCreatorMenu,
+  onOpenMenu,
   onReturnToTitle,
+  isFullscreen,
+  fsNote,
+  onToggleFullscreen,
+  menuOpen = false,
 }) => {
   const [hubTab, setHubTab] = useState<HubTab>('home');
+  const detectedPlatform = detectDevicePlatform();
   const [equipTab, setEquipTab] = useState<EquipSubTab>('weapon');
   const [regionIndex, setRegionIndex] = useState(0); // 0..9 (10 regions x 10 stages)
   const [selectedStageId, setSelectedStageId] = useState<number>(profile.selectedStageId || 1);
@@ -199,8 +214,38 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   const [wArchFilter, setWArchFilter] = useState('all');
   const [wTierFilter, setWTierFilter] = useState('all');
   const [showOnlyOwned, setShowOnlyOwned] = useState(false);
+  const [previewTrackIdx, setPreviewTrackIdx] = useState<number>(0);
+  const [previewPlaying, setPreviewPlaying] = useState<boolean>(false);
+  const [previewUnderground, setPreviewUnderground] = useState<boolean>(false);
+  const previewPlayingRef = useRef<boolean>(false);
 
   const bypassStageLocks = isCreatorMode && Boolean(config.previewAllStages);
+
+  useEffect(() => {
+    previewPlayingRef.current = previewPlaying;
+  }, [previewPlaying]);
+
+  useEffect(() => {
+    if (hubTab !== 'config' && previewPlaying) {
+      bgmFX.stop();
+      setPreviewPlaying(false);
+    }
+  }, [hubTab, previewPlaying]);
+
+  useEffect(() => {
+    return () => {
+      if (previewPlayingRef.current) {
+        bgmFX.stop();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    bgmFX.setSettings(true, config.bgmVolume ?? 0.35, Boolean(config.bgmMuted));
+    if (config.bgmMuted && previewPlaying) {
+      setPreviewPlaying(false);
+    }
+  }, [config.bgmVolume, config.bgmMuted, previewPlaying]);
 
   const handleBackNav = () => {
     if (confirmSortieOpen) {
@@ -219,9 +264,9 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
     setHubTab('home');
   };
 
-  // Escape / Backspace steps back cleanly
+  // Escape / Backspace steps back cleanly (yields to MenuModal when open)
   useEffect(() => {
-    if (rebindingKey || hubTab === 'home') return;
+    if (rebindingKey || hubTab === 'home' || menuOpen) return;
     const onNavKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -232,7 +277,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
     };
     window.addEventListener('keydown', onNavKey);
     return () => window.removeEventListener('keydown', onNavKey);
-  }, [hubTab, rebindingKey, confirmSortieOpen, returnToBriefing]);
+  }, [hubTab, rebindingKey, confirmSortieOpen, returnToBriefing, menuOpen]);
 
   useEffect(() => {
     if (!rebindingKey) return;
@@ -360,7 +405,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   const weightPct = Math.min(100, Math.round((weightStats.totalWeight / Math.max(1, weightStats.weightLimit)) * 100));
 
   return (
-    <div className="flex h-full w-full flex-col bg-slate-50 text-slate-900 overflow-hidden">
+    <div className="flex h-full min-h-0 w-full flex-col bg-slate-50 text-slate-900 overflow-hidden">
       {/* Hub Header */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-300 bg-white px-3 sm:px-5 py-2.5 sm:py-3 shrink-0">
         <div className="flex flex-wrap items-baseline gap-3">
@@ -398,6 +443,32 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
             <Upload className="h-3.5 w-3.5" />
             ロード
           </button>
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            title={isFullscreen ? 'フルスクリーンを解除' : 'フルスクリーン表示'}
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" />
+                全画面解除
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5" />
+                全画面
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenMenu}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            メニュー
+          </button>
           {isCreatorMode && (
             <button
               type="button"
@@ -416,6 +487,11 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
           </button>
         </div>
       </header>
+      {fsNote && (
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900 shrink-0">
+          {fsNote}
+        </div>
+      )}
 
       {/* Sub-screen Back Bar (only shown inside detail screens) */}
       {hubTab !== 'home' && (
@@ -440,6 +516,8 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                 ? `出撃ブリーフィング (#${selectedStageId})`
                 : hubTab === 'equipment'
                 ? '装備（武器・体・特殊）'
+                : hubTab === 'ranking'
+                ? '成績・ランキング'
                 : 'コンフィグ（操作・環境設定）'}
             </span>
           </div>
@@ -448,6 +526,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
               [
                 { id: 'missions', label: 'ミッション' },
                 { id: 'equipment', label: '装備' },
+                { id: 'ranking', label: '成績・記録' },
                 { id: 'config', label: 'コンフィグ' },
               ] as const
             ).map((t) => (
@@ -472,9 +551,9 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
       )}
 
       {/* Content */}
-      <main className="sheet-scroll flex-1 overflow-y-auto px-3 sm:px-5 py-4 sm:py-5">
+      <main className="sheet-scroll min-h-0 flex-1 overflow-y-auto px-3 sm:px-5 py-4 sm:py-5 pb-20 sm:pb-12">
         {hubTab === 'home' ? (
-          <div className="mx-auto flex h-full max-w-4xl flex-col justify-center gap-5 py-6">
+          <div className="mx-auto flex min-h-full max-w-4xl flex-col justify-start sm:justify-center gap-5 py-4 sm:py-6">
             <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
               <button
                 type="button"
@@ -519,9 +598,21 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                 <div>
                   <div className="text-xl font-bold text-slate-900">コンフィグ</div>
                   <div className="mt-1 text-xs text-slate-500">
-                    操作キー割り当て・環境設定
+                    操作キー割り当て・BGM・環境設定
                   </div>
                 </div>
+              </button>
+            </div>
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setHubTab('ranking')}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-xs font-semibold text-slate-800 shadow-sm hover:border-blue-500 hover:bg-blue-50/50"
+              >
+                <span>成績・ステージランキングを見る</span>
+                <span className="font-mono text-slate-500">
+                  （記録 {Object.keys(profile.stageScores || {}).length}ステージ）
+                </span>
               </button>
             </div>
           </div>
@@ -671,18 +762,33 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                   {stageSlice.map((st) => {
                     const custom = getCustomMap(st.id);
                     const cleared = profile.clearedStageIds.includes(st.id);
+                    const rec = profile.stageScores?.[st.id];
                     const unlocked = isStageUnlocked(st.id, profile.clearedStageIds, bypassStageLocks);
                     const ep = ((st.id - 1) % 10) + 1;
                     const phaseBadge =
-                      ep <= 4 ? '潜入' : ep <= 8 ? '防衛' : ep === 9 ? '決戦' : 'BOSS';
+                      ep <= 2
+                        ? '情報'
+                        : ep === 3
+                        ? '防衛'
+                        : ep <= 5
+                        ? '突入'
+                        : ep <= 7
+                        ? '強襲撃'
+                        : ep <= 9
+                        ? '強襲時'
+                        : 'BOSS';
                     const badgeCls = !unlocked
                       ? 'bg-slate-200 text-slate-500'
-                      : ep <= 4
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : ep <= 8
+                      : ep <= 2
+                      ? 'bg-cyan-100 text-cyan-800'
+                      : ep === 3
                       ? 'bg-amber-100 text-amber-800'
-                      : ep === 9
+                      : ep <= 5
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : ep <= 7
                       ? 'bg-orange-100 text-orange-800'
+                      : ep <= 9
+                      ? 'bg-rose-100 text-rose-800'
                       : 'bg-red-100 text-red-800';
                     return (
                       <button
@@ -724,17 +830,103 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                               {unlocked ? `第${ep}話` : `#${st.id - 1}クリアで解放`}
                             </span>
                           )}
-                          {cleared && (
+                          {rec ? (
+                            <span className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700">
+                              <span>{rec.bestRank}</span>
+                              <span>{rec.bestScore}</span>
+                            </span>
+                          ) : cleared ? (
                             <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700">
                               <Check className="h-3 w-3" />
                               済
                             </span>
-                          )}
+                          ) : null}
                         </div>
                       </button>
                     );
                   })}
                 </div>
+              </section>
+            </div>
+          )}
+
+          {hubTab === 'ranking' && (
+            <div className="space-y-4">
+              <section className="rounded-xl border border-slate-300 bg-white p-4 sm:p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">成績・ステージランキング</h2>
+                    <p className="text-xs text-slate-500">
+                      1〜2話（情報収集）は敵撃破数が少ないほど高評価。クリア時間・弾薬・被弾・MP・発見回数が成績に反映されます（セーブ／Googleドライブに保存されます）。
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-slate-700">
+                    記録ステージ数: {Object.keys(profile.stageScores || {}).length} / 100
+                  </span>
+                </div>
+
+                {Object.keys(profile.stageScores || {}).length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center text-sm text-slate-500">
+                    まだクリア記録がありません。ミッションをクリアするとここに成績とランキングが表示されます。
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[560px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                          <th className="px-3 py-2 font-semibold">ステージ</th>
+                          <th className="px-3 py-2 font-semibold">形式</th>
+                          <th className="px-3 py-2 font-semibold">最高ランク</th>
+                          <th className="px-3 py-2 font-semibold text-right">ハイスコア</th>
+                          <th className="px-3 py-2 font-semibold text-right">最速タイム</th>
+                          <th className="px-3 py-2 font-semibold text-right">最少撃破</th>
+                          <th className="px-3 py-2 font-semibold text-right">挑戦回数</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {Object.entries(profile.stageScores || {})
+                          .map(([sid, rec]) => ({ stageId: Number(sid), rec }))
+                          .sort((a, b) => b.rec.bestScore - a.rec.bestScore || a.stageId - b.stageId)
+                          .map(({ stageId, rec }) => {
+                            const info = getStageIntel(stageId);
+                            const rankCls =
+                              rec.bestRank === 'S'
+                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                : rec.bestRank === 'A'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : rec.bestRank === 'B'
+                                ? 'bg-blue-100 text-blue-800 border-blue-300'
+                                : 'bg-slate-100 text-slate-700 border-slate-300';
+                            return (
+                              <tr key={stageId} className="hover:bg-slate-50">
+                                <td className="px-3 py-2 font-mono font-bold text-slate-900">
+                                  #{stageId} {info.region.themeLabel}
+                                </td>
+                                <td className="px-3 py-2 text-slate-600">{info.phaseLabel}</td>
+                                <td className="px-3 py-2">
+                                  <span className={`inline-block rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${rankCls}`}>
+                                    {rec.bestRank}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
+                                  {rec.bestScore.toLocaleString()} pt
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-slate-700 tabular-nums">
+                                  {rec.bestTimeSec.toFixed(1)} 秒
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-slate-700 tabular-nums">
+                                  {rec.minKills} 体
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-slate-500 tabular-nums">
+                                  {rec.plays} 回
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </section>
             </div>
           )}
@@ -1072,7 +1264,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                   </div>
                 )}
 
-                <div className="max-h-[460px] overflow-auto">
+                <div className="sheet-scroll max-h-[460px] overflow-auto">
                   {equipTab === 'weapon' && (
                     <table className="w-full text-left text-xs">
                       <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 border-b border-slate-200">
@@ -1314,6 +1506,120 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
 
           {hubTab === 'config' && (
             <div className="space-y-5">
+              {/* Sound & BGM Settings + Live Preview (moved to top for easy discovery) */}
+              <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                      <Volume2 className="h-4 w-4 text-blue-600" />
+                      サウンド・BGM設定（試聴あり）
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      全10自治区（沖縄〜東京）それぞれのコンセプト曲×5段階アレンジを音量調整・試聴できます。
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-700">
+                  <label className="flex cursor-pointer items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={config.soundEnabled}
+                      onChange={(e) => onUpdateConfig({ soundEnabled: e.target.checked })}
+                      className="accent-blue-600"
+                    />
+                    効果音（SE）
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.bgmMuted)}
+                      onChange={(e) => onUpdateConfig({ bgmMuted: e.target.checked })}
+                      className="accent-blue-600"
+                    />
+                    BGMミュート
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-600 whitespace-nowrap">BGM音量:</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round((config.bgmVolume ?? 0.35) * 100)}
+                      onChange={(e) => onUpdateConfig({ bgmVolume: Number(e.target.value) / 100 })}
+                      className="w-40 sm:w-52 accent-blue-600"
+                    />
+                    <span className="w-10 font-mono tabular-nums text-slate-900 font-semibold">
+                      {Math.round((config.bgmVolume ?? 0.35) * 100)}%
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50/80 p-2.5 text-xs">
+                  <select
+                    value={previewTrackIdx}
+                    onChange={(e) => {
+                      const idx = Number(e.target.value);
+                      setPreviewTrackIdx(idx);
+                      if (previewPlaying) {
+                        bgmFX.previewTrack(idx, previewUnderground);
+                      }
+                    }}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                  >
+                    {BGM_TRACK_LIST.map((t) => (
+                      <option key={t.id} value={t.index}>
+                        {t.id} — {t.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (previewPlaying) {
+                        bgmFX.stop();
+                        setPreviewPlaying(false);
+                      } else {
+                        if (config.bgmMuted) {
+                          onUpdateConfig({ bgmMuted: false });
+                        }
+                        bgmFX.setSettings(true, config.bgmVolume ?? 0.35, false);
+                        bgmFX.previewTrack(previewTrackIdx, previewUnderground);
+                        setPreviewPlaying(true);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      previewPlaying
+                        ? 'bg-red-600 text-white hover:bg-red-700'
+                        : 'bg-blue-600 text-white hover:bg-blue-700'
+                    }`}
+                  >
+                    {previewPlaying ? (
+                      <>
+                        <Square className="h-3 w-3 fill-current" />
+                        停止
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3 w-3 fill-current" />
+                        試聴
+                      </>
+                    )}
+                  </button>
+                  <label className="flex cursor-pointer items-center gap-1.5 pl-1 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={previewUnderground}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setPreviewUnderground(checked);
+                        bgmFX.setUnderground(checked);
+                      }}
+                      className="accent-amber-600"
+                    />
+                    地下こもり音テスト (LPF 750Hz)
+                  </label>
+                </div>
+              </section>
+
               <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1388,13 +1694,18 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                 {/* Mode & Presets */}
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-slate-700">タッチ操作表示</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">操作デバイス / タッチ操作表示</span>
+                      <span className="font-mono text-[10px] text-slate-500">
+                        自動判定結果: {detectedPlatform === 'touch' ? 'スマホ・タブレット' : 'パソコン'}
+                      </span>
+                    </div>
                     <div className="grid grid-cols-3 gap-1.5">
                       {(
                         [
                           { id: 'auto', label: '自動判定' },
-                          { id: 'on', label: '常時 ON' },
-                          { id: 'off', label: 'OFF' },
+                          { id: 'on', label: 'スマホ・タブレット' },
+                          { id: 'off', label: 'パソコン (OFF)' },
                         ] as Array<{ id: TouchMode; label: string }>
                       ).map((m) => (
                         <button
@@ -1641,7 +1952,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                             : { right: Math.round(10 - touchCfg.subBtnOffsetX * 0.28) }),
                         }}
                       >
-                        {['切', 'R', '狙'].map((lbl) => (
+                        {['切', 'R', '特'].map((lbl) => (
                           <div
                             key={lbl}
                             className="flex items-center justify-center rounded-full border border-white/70 bg-slate-600/90 text-[8px] font-bold text-white"
@@ -1681,26 +1992,8 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
               </section>
 
               <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
-                <h2 className="text-sm font-semibold text-slate-900">その他の表示・動作・BGM設定</h2>
+                <h2 className="text-sm font-semibold text-slate-900">その他の表示・動作設定</h2>
                 <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-700">
-                  <label className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={config.soundEnabled}
-                      onChange={(e) => onUpdateConfig({ soundEnabled: e.target.checked })}
-                      className="accent-blue-600"
-                    />
-                    効果音
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(config.bgmMuted)}
-                      onChange={(e) => onUpdateConfig({ bgmMuted: e.target.checked })}
-                      className="accent-blue-600"
-                    />
-                    BGMミュート
-                  </label>
                   <label className="flex cursor-pointer items-center gap-2">
                     <input
                       type="checkbox"
@@ -1708,7 +2001,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                       onChange={(e) => onUpdateConfig({ showGridHeaders: e.target.checked })}
                       className="accent-blue-600"
                     />
-                    行列ヘッダ表示
+                    行列ヘッダ表示 (A-DP / 1-120)
                   </label>
                   <label className="flex cursor-pointer items-center gap-2">
                     <input
@@ -1751,21 +2044,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                     </>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <span className="text-xs text-slate-600 whitespace-nowrap">BGM音量:</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={Math.round((config.bgmVolume ?? 0.35) * 100)}
-                    onChange={(e) => onUpdateConfig({ bgmVolume: Number(e.target.value) / 100 })}
-                    className="w-44 accent-blue-600"
-                  />
-                  <span className="w-10 font-mono text-xs tabular-nums text-slate-700">
-                    {Math.round((config.bgmVolume ?? 0.35) * 100)}%
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span className="text-xs text-slate-600">拡大率:</span>
                   {[0.75, 1.0, 1.25].map((z) => (
                     <button
@@ -1781,7 +2060,26 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                       {Math.round(z * 100)}%
                     </button>
                   ))}
+                  <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={onToggleFullscreen}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                  >
+                    {isFullscreen ? (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5" />
+                        フルスクリーン解除
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        フルスクリーン切替
+                      </>
+                    )}
+                  </button>
                 </div>
+                {fsNote && <p className="text-xs text-amber-800">{fsNote}</p>}
               </section>
             </div>
           )}
