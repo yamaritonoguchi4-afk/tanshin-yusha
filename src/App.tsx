@@ -37,8 +37,7 @@ import {
   SavePayload,
 } from './game/types';
 
-const SHARED_PLAYER_URL =
-  'https://ais-pre-3y5jceroz74mmlf7jtm5vz-920743828856.asia-northeast1.run.app';
+const SHARED_PLAYER_URL = 'https://tanshin-yusha.vercel.app';
 
 function detectIsCreatorHost(): boolean {
   if (typeof window === 'undefined') return false;

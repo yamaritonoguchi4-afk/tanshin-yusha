@@ -1124,7 +1124,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
               <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3.5">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
                   <Link2 className="h-3.5 w-3.5 text-slate-500" />
-                  テスト環境 共有URL
+                  公開・共有URL（恒久リンク・誰でもプレイ可能）
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
@@ -1175,8 +1175,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     別タブで開く
                   </a>
                 </div>
-                <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 leading-relaxed">
-                  ※ 現在のテスト用URL（<span className="font-mono">ais-pre-…</span>）は、共有または公開（Publish）する前は他の人からアクセスできません。公開後のURLや共有リンクを上の欄に貼ると、そのURL用のQRコードをすぐ生成できます。
+                <p className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900 leading-relaxed">
+                  ※ <span className="font-mono">https://tanshin-yusha.vercel.app</span> は恒久的な公開URLです（GitHubの <span className="font-mono">main</span> へプッシュすると自動で最新版に更新されます）。別URLを上の欄に貼れば、そのURL用のQRコードもすぐ生成できます。
                 </p>
               </div>
 

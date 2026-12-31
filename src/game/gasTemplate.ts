@@ -56,8 +56,8 @@ export const GAS_CODE_TEMPLATE = `/**
  *   - 地中潜伏エネミー2型: 固定トラップ型 / 徘徊奇襲型（土盛り・波紋予兆、潜伏中は爆風/範囲/黄/無属性が命中）
  *   - 超軽量Web Audio API合成BGM: 外部音源ゼロ・Core A〜L(12曲)・段階アレンジ・地下LPF(750Hz)・音量/ミュート
  *
- * 【プレイヤー共有用テスト環境URL（ゲーム専用・検証/エディタ/Code.gs非表示）】
- *   https://ais-pre-3y5jceroz74mmlf7jtm5vz-920743828856.asia-northeast1.run.app
+ * 【プレイヤー共有用・恒久公開URL（ゲーム専用・検証/エディタ/Code.gs非表示）】
+ *   https://tanshin-yusha.vercel.app
  */
 
 const SHEETS = {
@@ -100,7 +100,7 @@ function setupGameHub() {
       ['構成', 'Code.gs 1ファイル完結（ゲーム本体内蔵＋シート連携ハブ・制作者専用）'],
       ['初回セットアップ', 'Apps Scriptで setupGameHub を実行 → メニュー「単身勇者（仮）→ ゲームを開く」'],
       ['全画面起動（任意）', 'Apps Script「デプロイ → 新しいデプロイ → ウェブアプリ」でURL発行'],
-      ['共有URL（プレイヤー用）', 'https://ais-pre-3y5jceroz74mmlf7jtm5vz-920743828856.asia-northeast1.run.app （検証・エディタ・Code.gs非表示）'],
+      ['共有URL（プレイヤー用）', 'https://tanshin-yusha.vercel.app （恒久公開URL・検証/エディタ/Code.gs非表示）'],
       ['タイトル・拠点ハブ', 'タイトル: NEW GAME / LOAD GAME。拠点は「ミッション」「装備」「コンフィグ」3択画面→詳細（戻る/Esc/Backspace）'],
       ['全10地区・100ステージ', '10地区×10話個別マップ（建築スタイル10種×潜入/防衛/決戦/ボス決闘）。前ミッションクリアで順次解放（難易度制限なし）。選択→マップ説明/プレビュー/装備変更の次画面→出撃確認'],
       ['2名オペレーター制', '第1地区#10クリア後解禁（制作者は先行テスト可）。人間(感情フォロー)＋沖縄統治AI(機能案内・TBD/裏ログ&バランス微調整)'],
