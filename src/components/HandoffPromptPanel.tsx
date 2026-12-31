@@ -37,6 +37,9 @@ export const HandoffPromptPanel: React.FC<HandoffPromptPanelProps> = ({
     const lines: string[] = [
       '【単身勇者（仮） — SheetAnt Grid 引き継ぎ用プロンプト】',
       '',
+      '【重要】この引き継ぎは必ず AI Studio の「Import from GitHub」から既存リポジトリ `yamaritonoguchi4-afk/-`（mainブランチ）を読み込んで開始してください。',
+      '新規プロジェクトのまま開始すると別リポジトリになり、既存の Vercel 公開URL（https://tanshin-yusha.vercel.app）に自動反映されなくなるため厳禁です。',
+      '',
       '以下の世界観・設計仕様・運用制約を前提に、次の開発・修正作業を引き継いでください。',
       'このゲームは最終的に Google スプレッドシートの Apps Script（Code.gs 1ファイル完結）でも動作・保持できるようにする構成です。',
       '',
@@ -45,6 +48,7 @@ export const HandoffPromptPanel: React.FC<HandoffPromptPanelProps> = ({
       `  ${devUrl}`,
       '- 恒久・一般公開 プレイヤー共有URL（ゲーム本体のみ。制作者機能は自動非表示）:',
       `  ${sharedPlayerUrl}`,
+      '- 引き継ぎ手順（厳守）: 必ず「Import from GitHub」で `yamaritonoguchi4-afk/-`（main）を取り込んで続けること。新規リポジトリは作成しない。',
       '- GitHub 連携状態: アカウント `yamaritonoguchi4-afk` / リポジトリ `yamaritonoguchi4-afk/-` / ブランチ `main`（AI Studio右上の「GitHub」→下部「Push changes to GitHub」で反映）',
       '- Vercel 公開状態: 無料 Hobby プラン / プロジェクト名「丹心勇者」が上記 `main` ブランチに自動連携済み。`main` へプッシュ後、約1分で https://tanshin-yusha.vercel.app が自動更新される（長いランダムURLは一時版なので使わず短い恒久URLを使用）',
       '- 制作者ワークスペース復元（必須）: 開発ホスト（`ais-dev-` / `localhost` / `127.0.0.1`）では、画面上部のタブバーに必ず5タブ（ゲーム画面 / 武器・体設定 / 敵設定 / マップ作成 / 引き継ぎプロンプト）を表示する。公開URL（`*.vercel.app` / `*.github.io` / `ais-pre-*` / `?mode=play`）ではこれらを完全非表示にする。',
