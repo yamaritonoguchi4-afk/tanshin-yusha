@@ -213,7 +213,6 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   const [rebindingKey, setRebindingKey] = useState<keyof KeyBindings | null>(null);
   const [wArchFilter, setWArchFilter] = useState('all');
   const [wTierFilter, setWTierFilter] = useState('all');
-  const [showOnlyOwned, setShowOnlyOwned] = useState(false);
   const [previewTrackIdx, setPreviewTrackIdx] = useState<number>(0);
   const [previewPlaying, setPreviewPlaying] = useState<boolean>(false);
   const [previewUnderground, setPreviewUnderground] = useState<boolean>(false);
@@ -692,45 +691,47 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                     <span className="font-mono font-bold text-slate-900">
                       {profile.clearedStageIds.length}/100
                     </span>
-                    <span className="mx-2 text-slate-300">|</span>
-                    オペレーター:{' '}
-                    <span className={operatorsUnlocked ? 'font-bold text-emerald-700' : 'text-slate-500'}>
-                      {operatorsUnlocked ? '2名体制' : '未解禁'}
-                    </span>
+                    {operatorsUnlocked && (
+                      <>
+                        <span className="mx-2 text-slate-300">|</span>
+                        オペレーター:{' '}
+                        <span className="font-bold text-emerald-700">2名体制</span>
+                      </>
+                    )}
                   </div>
                 </div>
 
-                {/* 10 Region Tabs */}
+                {/* Unlocked Region Tabs Only (hide locked districts completely) */}
                 <div className="flex flex-wrap gap-1.5">
-                  {REGION_DEFS.map((reg, idx) => {
-                    const active = regionIndex === idx;
-                    const regCleared = profile.clearedStageIds.filter(
-                      (id) => id >= reg.startStage && id <= reg.endStage
-                    ).length;
-                    const regUnlocked = isStageUnlocked(reg.startStage, profile.clearedStageIds, bypassStageLocks);
-                    return (
-                      <button
-                        key={reg.id}
-                        type="button"
-                        onClick={() => {
-                          setRegionIndex(idx);
-                          setLockedNotice('');
-                        }}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
-                          active
-                            ? 'border-slate-900 bg-slate-900 text-white font-semibold'
-                            : regUnlocked
-                            ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                            : 'border-slate-200 bg-slate-100/70 text-slate-400 hover:bg-slate-100'
-                        }`}
-                      >
-                        {!regUnlocked && <Lock className="h-3 w-3 shrink-0" />}
-                        <span className="font-mono opacity-75">D{reg.id}</span>
-                        <span>{reg.themeLabel}</span>
-                        <span className="font-mono text-[10px] opacity-75">({regCleared}/10)</span>
-                      </button>
-                    );
-                  })}
+                  {REGION_DEFS.map((reg, idx) => ({ reg, idx }))
+                    .filter(({ reg }) =>
+                      isStageUnlocked(reg.startStage, profile.clearedStageIds, bypassStageLocks)
+                    )
+                    .map(({ reg, idx }) => {
+                      const active = regionIndex === idx;
+                      const regCleared = profile.clearedStageIds.filter(
+                        (id) => id >= reg.startStage && id <= reg.endStage
+                      ).length;
+                      return (
+                        <button
+                          key={reg.id}
+                          type="button"
+                          onClick={() => {
+                            setRegionIndex(idx);
+                            setLockedNotice('');
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                            active
+                              ? 'border-slate-900 bg-slate-900 text-white font-semibold'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="font-mono opacity-75">D{reg.id}</span>
+                          <span>{reg.themeLabel}</span>
+                          <span className="font-mono text-[10px] opacity-75">({regCleared}/10)</span>
+                        </button>
+                      );
+                    })}
                 </div>
 
                 {/* Region Theme Banner */}
@@ -757,94 +758,85 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                   </div>
                 )}
 
-                {/* Full-width Stage Selection Grid (tapping unlocked stage opens Briefing screen!) */}
+                {/* Unlocked Stage Selection Grid Only (hide locked stages completely) */}
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-                  {stageSlice.map((st) => {
-                    const custom = getCustomMap(st.id);
-                    const cleared = profile.clearedStageIds.includes(st.id);
-                    const rec = profile.stageScores?.[st.id];
-                    const unlocked = isStageUnlocked(st.id, profile.clearedStageIds, bypassStageLocks);
-                    const ep = ((st.id - 1) % 10) + 1;
-                    const phaseBadge =
-                      ep <= 2
-                        ? '情報'
-                        : ep === 3
-                        ? '防衛'
-                        : ep <= 5
-                        ? '突入'
-                        : ep <= 7
-                        ? '強襲撃'
-                        : ep <= 9
-                        ? '強襲時'
-                        : 'BOSS';
-                    const badgeCls = !unlocked
-                      ? 'bg-slate-200 text-slate-500'
-                      : ep <= 2
-                      ? 'bg-cyan-100 text-cyan-800'
-                      : ep === 3
-                      ? 'bg-amber-100 text-amber-800'
-                      : ep <= 5
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : ep <= 7
-                      ? 'bg-orange-100 text-orange-800'
-                      : ep <= 9
-                      ? 'bg-rose-100 text-rose-800'
-                      : 'bg-red-100 text-red-800';
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => {
-                          if (!unlocked) {
-                            setLockedNotice(`ミッション #${st.id} に挑戦するには、先に #${st.id - 1} をクリアしてください（難易度は問いません）。`);
-                            return;
-                          }
-                          setLockedNotice('');
-                          setSelectedStageId(st.id);
-                          onUpdateProfile({ ...profile, selectedStageId: st.id });
-                          setHubTab('briefing');
-                        }}
-                        className={`flex min-h-[86px] flex-col justify-between rounded-lg border p-3 text-left transition-all ${
-                          unlocked
-                            ? 'border-slate-300 bg-white hover:border-blue-600 hover:bg-blue-50/50 hover:shadow-sm'
-                            : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className={`inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums ${unlocked ? 'text-slate-900' : 'text-slate-500'}`}>
-                            {!unlocked && <Lock className="h-3 w-3" />}
-                            #{st.id}
-                          </span>
-                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
-                            {phaseBadge}
-                          </span>
-                        </div>
-                        <div className={`mt-1.5 text-xs font-semibold leading-tight ${unlocked ? 'text-slate-800' : 'text-slate-500'}`}>
-                          {custom ? custom.name : st.subtitle}
-                        </div>
-                        <div className="mt-1.5 flex items-center justify-between text-[10px]">
-                          {custom ? (
-                            <span className="font-semibold text-blue-700">カスタム</span>
-                          ) : (
-                            <span className={unlocked ? 'text-slate-500' : 'text-slate-400'}>
-                              {unlocked ? `第${ep}話` : `#${st.id - 1}クリアで解放`}
+                  {stageSlice
+                    .filter((st) =>
+                      isStageUnlocked(st.id, profile.clearedStageIds, bypassStageLocks)
+                    )
+                    .map((st) => {
+                      const custom = getCustomMap(st.id);
+                      const cleared = profile.clearedStageIds.includes(st.id);
+                      const rec = profile.stageScores?.[st.id];
+                      const ep = ((st.id - 1) % 10) + 1;
+                      const phaseBadge =
+                        ep <= 2
+                          ? '情報'
+                          : ep === 3
+                          ? '防衛'
+                          : ep <= 5
+                          ? '突入'
+                          : ep <= 7
+                          ? '強襲撃'
+                          : ep <= 9
+                          ? '強襲時'
+                          : 'BOSS';
+                      const badgeCls =
+                        ep <= 2
+                          ? 'bg-cyan-100 text-cyan-800'
+                          : ep === 3
+                          ? 'bg-amber-100 text-amber-800'
+                          : ep <= 5
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : ep <= 7
+                          ? 'bg-orange-100 text-orange-800'
+                          : ep <= 9
+                          ? 'bg-rose-100 text-rose-800'
+                          : 'bg-red-100 text-red-800';
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => {
+                            setLockedNotice('');
+                            setSelectedStageId(st.id);
+                            onUpdateProfile({ ...profile, selectedStageId: st.id });
+                            setHubTab('briefing');
+                          }}
+                          className="flex min-h-[86px] flex-col justify-between rounded-lg border border-slate-300 bg-white p-3 text-left transition-all hover:border-blue-600 hover:bg-blue-50/50 hover:shadow-sm"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums text-slate-900">
+                              #{st.id}
                             </span>
-                          )}
-                          {rec ? (
-                            <span className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700">
-                              <span>{rec.bestRank}</span>
-                              <span>{rec.bestScore}</span>
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                              {phaseBadge}
                             </span>
-                          ) : cleared ? (
-                            <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700">
-                              <Check className="h-3 w-3" />
-                              済
-                            </span>
-                          ) : null}
-                        </div>
-                      </button>
-                    );
-                  })}
+                          </div>
+                          <div className="mt-1.5 text-xs font-semibold leading-tight text-slate-800">
+                            {custom ? custom.name : st.subtitle}
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between text-[10px]">
+                            {custom ? (
+                              <span className="font-semibold text-blue-700">カスタム</span>
+                            ) : (
+                              <span className="text-slate-500">{`第${ep}話`}</span>
+                            )}
+                            {rec ? (
+                              <span className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700">
+                                <span>{rec.bestRank}</span>
+                                <span>{rec.bestScore}</span>
+                              </span>
+                            ) : cleared ? (
+                              <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700">
+                                <Check className="h-3 w-3" />
+                                済
+                              </span>
+                            ) : null}
+                          </div>
+                        </button>
+                      );
+                    })}
                 </div>
               </section>
             </div>
@@ -1220,25 +1212,34 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                         >
                           すべて ({allowedArchetypes.length}種)
                         </button>
-                        {allowedArchetypes.map((a) => {
-                          const active = wArchFilter === a.id;
-                          return (
-                            <button
-                              key={a.id}
-                              type="button"
-                              onClick={() => setWArchFilter(a.id)}
-                              title={a.label}
-                              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
-                                active
-                                  ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <WeaponIconSvg iconType={a.id} size={15} accent={a.id === 'laser' ? '#c026d3' : '#2563eb'} />
-                              <span className="whitespace-nowrap">{a.label}</span>
-                            </button>
-                          );
-                        })}
+                        {allowedArchetypes
+                          .filter((a) =>
+                            getAllEffectiveWeapons().some(
+                              (w) =>
+                                w.allowedClasses.includes(profile.bodyClass) &&
+                                w.archetype === a.id &&
+                                (profile.ownedWeapons[w.id] || 0) > 0
+                            )
+                          )
+                          .map((a) => {
+                            const active = wArchFilter === a.id;
+                            return (
+                              <button
+                                key={a.id}
+                                type="button"
+                                onClick={() => setWArchFilter(a.id)}
+                                title={a.label}
+                                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                  active
+                                    ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <WeaponIconSvg iconType={a.id} size={15} accent={a.id === 'laser' ? '#c026d3' : '#2563eb'} />
+                                <span className="whitespace-nowrap">{a.label}</span>
+                              </button>
+                            );
+                          })}
                       </div>
                     )}
                     <div className="flex flex-wrap items-center gap-3">
@@ -1247,19 +1248,29 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                         onChange={(e) => setWTierFilter(e.target.value)}
                         className="rounded border border-slate-300 bg-white px-2 py-1"
                       >
-                        <option value="all">難易度帯: すべて (6段階)</option>
-                        {TIER_DEFS.map((t, i) => (
-                          <option key={t.key} value={String(i)}>{t.label} ({t.suffix})</option>
-                        ))}
+                        <option value="all">難易度帯: すべて</option>
+                        {TIER_DEFS.map((t, i) => ({ t, i }))
+                          .filter(({ i }) =>
+                            equipTab === 'weapon'
+                              ? getAllEffectiveWeapons().some(
+                                  (w) =>
+                                    w.allowedClasses.includes(profile.bodyClass) &&
+                                    w.tierIndex === i &&
+                                    (profile.ownedWeapons[w.id] || 0) > 0
+                                )
+                              : getAllEffectiveArmors().some(
+                                  (a) =>
+                                    a.bodyClass === profile.bodyClass &&
+                                    a.tierIndex === i &&
+                                    (profile.ownedArmors[a.id] || 0) > 0
+                                )
+                          )
+                          .map(({ t, i }) => (
+                            <option key={t.key} value={String(i)}>
+                              {t.label} ({t.suffix})
+                            </option>
+                          ))}
                       </select>
-                      <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={showOnlyOwned}
-                          onChange={(e) => setShowOnlyOwned(e.target.checked)}
-                        />
-                        <span>所持のみ表示</span>
-                      </label>
                     </div>
                   </div>
                 )}
@@ -1283,9 +1294,9 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                         {getAllEffectiveWeapons()
                           .filter((w) => {
                             if (!w.allowedClasses.includes(profile.bodyClass)) return false;
+                            if (!(profile.ownedWeapons[w.id] > 0)) return false;
                             if (wArchFilter !== 'all' && w.archetype !== wArchFilter) return false;
                             if (wTierFilter !== 'all' && String(w.tierIndex) !== wTierFilter) return false;
-                            if (showOnlyOwned && !(profile.ownedWeapons[w.id] > 0)) return false;
                             return true;
                           })
                           .slice(0, 180)
@@ -1383,8 +1394,8 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                         {getAllEffectiveArmors()
                           .filter((a) => {
                             if (a.bodyClass !== profile.bodyClass) return false;
+                            if (!(profile.ownedArmors[a.id] > 0)) return false;
                             if (wTierFilter !== 'all' && String(a.tierIndex) !== wTierFilter) return false;
-                            if (showOnlyOwned && !(profile.ownedArmors[a.id] > 0)) return false;
                             return true;
                           })
                           .map((a) => {
@@ -1446,7 +1457,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                       <tbody className="divide-y divide-slate-200">
                         {SPECIAL_CATALOG.filter((s) => {
                           if (!s.allowedClasses.includes(profile.bodyClass)) return false;
-                          if (showOnlyOwned && !(profile.ownedSpecials[s.id] > 0)) return false;
+                          if (!(profile.ownedSpecials[s.id] > 0)) return false;
                           return true;
                         }).map((s) => {
                           const count = profile.ownedSpecials[s.id] || 0;
@@ -1515,7 +1526,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                       サウンド・BGM設定（試聴あり）
                     </h2>
                     <p className="text-xs text-slate-500">
-                      全10自治区（沖縄〜東京）それぞれのコンセプト曲×5段階アレンジを音量調整・試聴できます。
+                      全10自治区×各5曲（計50曲・独立作曲）のBGMを音量調整・試聴できます。
                     </p>
                   </div>
                 </div>

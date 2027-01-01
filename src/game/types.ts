@@ -201,6 +201,9 @@ export interface DataServerObjective {
   mode: 'collect' | 'defend';
   completed: boolean;
   label: string;
+  lockPercent?: number; // 0..100 (defense defeat at >= 100)
+  touchingEnemies?: number;
+  playerTooFar?: boolean;
 }
 
 export interface WaveConfig {
@@ -325,6 +328,11 @@ export interface Enemy {
   alive: boolean;
   variant: number;
   parts?: EnemyPart[];
+  // Special defense/district enemy traits
+  isFast?: boolean;
+  isSniper?: boolean;
+  knockbackResist?: boolean;
+  unitLabel?: string;
 }
 
 export interface Projectile {
@@ -635,6 +643,10 @@ export interface HudSnapshot {
   objectiveLabel?: string;
   objectiveProgress?: number; // 0..1
   waveLabel?: string;
+  defenseLockPercent?: number; // 0..100
+  defenseRemainingSec?: number;
+  defensePlayerTooFar?: boolean;
+  defenseTouchingCount?: number;
   activeNpcLine?: { label: string; text: string; bonusPoints?: number; justCollected?: boolean } | null;
   dialoguesCollected?: number;
   dialogueTotal?: number;

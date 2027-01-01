@@ -52,7 +52,7 @@ export const SE_CATALOG: ReadonlyArray<SeMeta> = [
   { id: 'victory', label: 'ミッションクリア', category: '回収・結果', detail: '三角波 C5→E5→G5→C6', defaultEnabled: true, defaultVolume: 0.9 },
 ];
 
-const SE_STORAGE_KEY = 'sheetant_se_settings_v1';
+const SE_STORAGE_KEY = 'sheetant_se_settings_v2';
 
 function buildDefaultSeState(): SePersistedState {
   const items = {} as Record<SeId, SeItemConfig>;
@@ -63,7 +63,7 @@ function buildDefaultSeState(): SePersistedState {
     };
   }
   return {
-    masterVolume: 0.85,
+    masterVolume: 0.36,
     items,
   };
 }
@@ -204,29 +204,29 @@ class SoundFX {
       element === 'blue' ? 'shoot_blue' : element === 'black' ? 'shoot_black' : 'shoot_yellow';
     const scale = this.getGainScale(id, force);
     if (scale <= 0) return;
-    if (element === 'blue') this.beep(660, 240, 0.07, 'square', 0.045 * scale, force);
-    else if (element === 'black') this.beep(420, 140, 0.07, 'sawtooth', 0.045 * scale, force);
-    else this.beep(520, 300, 0.08, 'triangle', 0.05 * scale, force);
+    if (element === 'blue') this.beep(520, 220, 0.06, 'triangle', 0.024 * scale, force);
+    else if (element === 'black') this.beep(360, 140, 0.06, 'triangle', 0.026 * scale, force);
+    else this.beep(440, 260, 0.065, 'sine', 0.026 * scale, force);
   }
 
   melee(force = false): void {
     const scale = this.getGainScale('melee', force);
     if (scale <= 0) return;
-    this.beep(280, 110, 0.11, 'sawtooth', 0.06 * scale, force);
+    this.beep(260, 110, 0.09, 'triangle', 0.032 * scale, force);
   }
 
   hit(force = false): void {
     const scale = this.getGainScale('hit', force);
     if (scale <= 0) return;
-    this.beep(220, 95, 0.045, 'square', 0.035 * scale, force);
+    this.beep(200, 95, 0.04, 'sine', 0.018 * scale, force);
   }
 
   kill(isWall: boolean, force = false): void {
     const id: SeId = isWall ? 'kill_wall' : 'kill_normal';
     const scale = this.getGainScale(id, force);
     if (scale <= 0) return;
-    if (isWall) this.beep(150, 62, 0.11, 'sawtooth', 0.055 * scale, force);
-    else this.beep(320, 90, 0.14, 'square', 0.06 * scale, force);
+    if (isWall) this.beep(140, 62, 0.095, 'triangle', 0.028 * scale, force);
+    else this.beep(280, 90, 0.11, 'triangle', 0.032 * scale, force);
   }
 
   ambushWarning(force = false): void {
@@ -263,22 +263,22 @@ class SoundFX {
   playerHurt(force = false): void {
     const scale = this.getGainScale('playerHurt', force);
     if (scale <= 0) return;
-    this.beep(190, 75, 0.14, 'sawtooth', 0.065 * scale, force);
+    this.beep(175, 78, 0.12, 'triangle', 0.036 * scale, force);
   }
 
   dialogueCollect(force = false): void {
     const scale = this.getGainScale('dialogueCollect', force);
     if (scale <= 0) return;
-    this.beep(587, 784, 0.09, 'triangle', 0.06 * scale, force);
-    setTimeout(() => this.beep(880, 1046, 0.14, 'sine', 0.06 * scale, force), 70);
+    this.beep(587, 784, 0.09, 'sine', 0.036 * scale, force);
+    setTimeout(() => this.beep(880, 1046, 0.14, 'sine', 0.034 * scale, force), 70);
   }
 
   victory(force = false): void {
     const scale = this.getGainScale('victory', force);
     if (scale <= 0) return;
-    this.beep(523, 523, 0.12, 'triangle', 0.07 * scale, force);
-    setTimeout(() => this.beep(659, 659, 0.12, 'triangle', 0.07 * scale, force), 110);
-    setTimeout(() => this.beep(784, 1046, 0.25, 'triangle', 0.08 * scale, force), 220);
+    this.beep(523, 523, 0.12, 'triangle', 0.045 * scale, force);
+    setTimeout(() => this.beep(659, 659, 0.12, 'triangle', 0.045 * scale, force), 110);
+    setTimeout(() => this.beep(784, 1046, 0.25, 'triangle', 0.05 * scale, force), 220);
   }
 
   previewSe(id: SeId): void {

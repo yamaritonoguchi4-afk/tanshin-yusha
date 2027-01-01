@@ -645,8 +645,9 @@ export class GameEngine {
     this.alertsTriggered = 0;
     this.bossVolleyCount = 0;
 
-    const startX = custom ? custom.startX : world.startPos.x;
-    const startY = custom ? custom.startY : world.startPos.y;
+    const isDefense = world.phaseKind === 'defense';
+    const startX = custom && !isDefense ? custom.startX : world.startPos.x;
+    const startY = custom && !isDefense ? custom.startY : world.startPos.y;
     const maxHp = computeMaxHpFromProfile(this.profile);
     this.player = {
       x: startX + 0.5,
@@ -681,7 +682,14 @@ export class GameEngine {
 
     this.deadWallKeys.clear();
     this.rebuildSpatialHash();
-    this.setNote(`マップ生成完了（敵 ${this.enemies.length}体 / 初期通路 0マス）`);
+    if (this.phaseKind === 'defense' && this.dataServer && this.dataServer.mode === 'defend') {
+      this.waveSpawnTimer = 5.0;
+      this.currentWave = 1;
+      this.spawnDefenseWave(1);
+      this.setNote(`防衛戦開始！サーバーから5マス以内を維持して90秒耐え抜こう`);
+    } else {
+      this.setNote(`マップ生成完了（敵 ${this.enemies.length}体 / 初期通路 0マス）`);
+    }
     this.emitHud();
   }
 
@@ -1729,7 +1737,7 @@ export class GameEngine {
   }
 
   private applyKnockback(enemy: Enemy, fromX: number, fromY: number, force: number): void {
-    if (!enemy.alive || enemy.role === 'wall' || force === 0) return;
+    if (!enemy.alive || enemy.role === 'wall' || enemy.knockbackResist || force === 0) return;
     const w = Math.max(0.2, enemy.weight || 1);
     if (w >= 500) return;
     const dx = enemy.x - fromX;
@@ -2429,6 +2437,145 @@ export class GameEngine {
     this.verification.totalSpawnedEnemies = this.enemies.length;
   }
 
+  private getDefenseDistrictTier(): number {
+    return Math.max(0, Math.min(9, Math.floor((this.currentStageId - 1) / 10)));
+  }
+
+  private spawnDefenseWave(waveNum: number): void {
+    if (!this.dataServer) return;
+    const tier = this.getDefenseDistrictTier(); // 0 (Okinawa #3) .. 9 (Tokyo #93)
+    const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
+    const region = getRegionForStage(this.currentStageId);
+
+    type DefArchetype = 'normal' | 'sword' | 'gun' | 'fast' | 'shield' | 'sniper' | 'steady';
+    const poolByTier: Record<number, DefArchetype[]> = {
+      0: ['normal', 'normal', 'sword'], // 3: 沖縄 — 歩兵・近接のみ
+      1: ['normal', 'sword', 'gun', 'gun'], // 13: 九州 — 歩兵・ハンドガン混合
+      2: ['normal', 'sword', 'gun', 'fast', 'fast'], // 23: 中国 — 高速型まじり
+      3: ['normal', 'gun', 'fast', 'shield', 'shield'], // 33: 四国 — 盾など高耐久まじり
+      4: ['normal', 'sword', 'gun', 'fast', 'shield'], // 43: 近畿 — 混合強化
+      5: ['gun', 'fast', 'shield', 'sniper', 'sniper'], // 53: 中部 — スナイパー導入
+      6: ['gun', 'fast', 'fast', 'shield', 'sniper'], // 63: 東北 — 高速+盾+スナイパー
+      7: ['fast', 'shield', 'sniper', 'steady', 'steady'], // 73: 北海道 — ノックバック耐性混じり
+      8: ['fast', 'fast', 'shield', 'sniper', 'sniper', 'steady'], // 83: 関東 — 高難度混成
+      9: ['shield', 'shield', 'sniper', 'sniper', 'fast', 'fast', 'steady', 'steady'], // 93: 東京 — フル編成最高難度
+    };
+    const countByTier = [3, 4, 4, 5, 5, 6, 6, 7, 8, 9];
+    const pool = poolByTier[tier] || poolByTier[0];
+    const baseCount = countByTier[tier] ?? 4;
+    const count = baseCount + (waveNum >= 10 ? 1 : 0);
+
+    const sides = [
+      { dx: 0, dy: -1 },
+      { dx: 1, dy: 0 },
+      { dx: 0, dy: 1 },
+      { dx: -1, dy: 0 },
+    ];
+    const ds = this.dataServer;
+
+    for (let i = 0; i < count; i++) {
+      const arch = pool[(waveNum + i * 2) % pool.length];
+      const side = sides[(i + waveNum) % 4];
+      const spread = (Math.random() - 0.5) * 8;
+      const dist = 11.5 + Math.random() * 4.5;
+      let ex = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.x + side.dx * dist + (side.dy !== 0 ? spread : 0)));
+      let ey = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.y + side.dy * dist + (side.dx !== 0 ? spread : 0)));
+      if (this.isWallAt(Math.floor(ex), Math.floor(ey))) {
+        ex = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.x + side.dx * 9.5));
+        ey = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.y + side.dy * 9.5));
+      }
+
+      const role: EnemyRole =
+        arch === 'gun' || arch === 'sniper'
+          ? 'gun'
+          : arch === 'shield' || arch === 'steady'
+          ? 'shield'
+          : arch === 'sword'
+          ? 'sword'
+          : 'normal';
+
+      const layer: Layer =
+        tier >= 3 && role === 'gun' && arch !== 'sniper' && region.hasAirThreat && Math.random() < 0.2
+          ? 'air'
+          : 'ground';
+      const stats = getEffectiveRoleStats(role);
+      const hpMul =
+        arch === 'steady' ? 1.55 : arch === 'shield' ? 1.25 : arch === 'fast' ? 0.85 : 1.0;
+      const tierScale = 1 + tier * 0.08;
+      const hp = Math.max(1, Math.round(stats.baseHp * mult * hpMul * tierScale));
+      const dmg =
+        arch === 'sniper'
+          ? stats.baseDamage * 1.6
+          : arch === 'steady'
+          ? stats.baseDamage * 1.25
+          : stats.baseDamage;
+      const speed =
+        arch === 'fast'
+          ? stats.speed * 1.58
+          : arch === 'steady'
+          ? stats.speed * 0.92
+          : arch === 'sniper'
+          ? stats.speed * 0.85
+          : stats.speed * 1.05;
+      const ang = Math.atan2(ds.y - ey, ds.x - ex);
+
+      const e: Enemy = {
+        id: this.nextEntityId++,
+        role,
+        tier: arch === 'steady' && tier >= 8 ? 'mid_boss' : 'normal',
+        homeLayer: layer,
+        currentLayer: layer,
+        x: ex,
+        y: ey,
+        spawnX: ex,
+        spawnY: ey,
+        angle: ang,
+        targetAngle: ang,
+        turnTimer: 2,
+        turnSpeed: (Math.PI / 2) / 0.38,
+        isTurning: false,
+        hp,
+        maxHp: hp,
+        baseHp: stats.baseHp * hpMul,
+        baseDamage: dmg,
+        speed,
+        weight: arch === 'steady' ? 999 : stats.weight,
+        knockbackVx: 0,
+        knockbackVy: 0,
+        radius: arch === 'steady' ? Math.max(stats.radius, 0.44) : stats.radius,
+        coneRange: 180,
+        coneHalfAngle: Math.PI,
+        state: 'chase',
+        attackCooldown: 0.45 + Math.random() * 0.45,
+        attackInterval: arch === 'sniper' ? 2.1 : stats.attackInterval,
+        hitFlash: 0,
+        discovered: true,
+        ambushTimer: 0,
+        ambushCellX: Math.floor(ex),
+        ambushCellY: Math.floor(ey),
+        lastTunnelKey: -1,
+        outOfSightTimer: 0,
+        wallGridX: -1,
+        wallGridY: -1,
+        alive: true,
+        variant: Math.floor(Math.random() * 3),
+        isFast: arch === 'fast',
+        isSniper: arch === 'sniper',
+        knockbackResist: arch === 'steady',
+        unitLabel:
+          arch === 'fast'
+            ? '高速'
+            : arch === 'sniper'
+            ? '狙撃'
+            : arch === 'steady'
+            ? '不動'
+            : undefined,
+      };
+      this.enemies.push(e);
+    }
+    this.verification.totalSpawnedEnemies = this.enemies.length;
+  }
+
   private updateMissionObjectives(dt: number): void {
     // 1) Wandering humanoid NPCs + optional bonus dialogue point collection (no emotion labels!)
     if (this.activeNpcLineTimer > 0) {
@@ -2514,23 +2661,60 @@ export class GameEngine {
           }
         }
       } else if (ds.mode === 'defend') {
-        // Defense mode: progresses while player holds the Data Center perimeter
-        if (dist <= ds.radius + 7.5) {
-          ds.progress = Math.min(ds.targetTime, ds.progress + dt);
+        // Defense rules:
+        // 1) Survive 90 seconds with server lock < 100%
+        // 2) Player >= 5 cells away from server => lock +10% / sec
+        // 3) Each enemy touching server => lock +1% / 0.1s (= +10% / sec per enemy)
+        // 4) Waves arrive every 5 seconds
+        const playerTooFar = dist >= 5.0;
+        let touchingCount = 0;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const e = this.enemies[i];
+          if (!e.alive || e.role === 'wall') continue;
+          const ed = Math.hypot(e.x - ds.x, e.y - ds.y);
+          if (ed <= 0.95 + e.radius) {
+            touchingCount++;
+          }
         }
+        ds.playerTooFar = playerTooFar;
+        ds.touchingEnemies = touchingCount;
+        const lockRate = (playerTooFar ? 10 : 0) + touchingCount * 10;
+        ds.lockPercent = Math.min(100, (ds.lockPercent ?? 0) + lockRate * dt);
+        ds.progress = Math.min(ds.targetTime, ds.progress + dt);
+
+        if ((ds.lockPercent ?? 0) >= 100) {
+          bgmFX.stop();
+          this.recordAiLog('defeat', `DEFENSE_LOCK S${this.currentStageId}`, -0.01);
+          this.phase = 'GAME_OVER';
+          this.onMissionEnd?.({
+            outcome: 'GAME_OVER',
+            stageId: this.currentStageId,
+            recoveryRatePct: 0,
+            entries: this.missionLoot.map((m) => ({ ...m, recovered: false })),
+          });
+          this.setNote('サーバーロックが100%に達しました — 防衛失敗');
+          this.emitHud();
+          return;
+        }
+
         this.waveSpawnTimer -= dt;
-        if (this.waveSpawnTimer <= 0) {
-          this.waveSpawnTimer = 6.5;
+        if (this.waveSpawnTimer <= 0 && ds.progress < ds.targetTime) {
+          this.waveSpawnTimer = 5.0;
           this.currentWave++;
-          this.spawnWaveReinforcements(5, true);
-          this.setNote(`防衛ウェーブ ${this.currentWave} 接近中！四方に注意！`);
+          this.spawnDefenseWave(this.currentWave);
+          this.setNote(`防衛ウェーブ ${this.currentWave} 出現！`);
         }
+
         if (ds.progress >= ds.targetTime) {
           ds.completed = true;
+          const tier = this.getDefenseDistrictTier();
+          const rarityBoost = Math.min(4, Math.floor((tier + 1) / 2));
           const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-          const eq = rollEquipmentDrop('boss', mult);
+          const eq = rollEquipmentDrop('boss', mult, rarityBoost, true);
           this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
-          this.completeMissionVictory(`データセンター防衛成功！報酬「${eq.name}」獲得`);
+          this.completeMissionVictory(
+            `防衛成功！90秒耐久完了（ロック ${Math.round(ds.lockPercent ?? 0)}%）報酬「${eq.name}」`
+          );
         }
       }
     }
@@ -2574,14 +2758,19 @@ export class GameEngine {
 
   private spawnRandomDrop(x: number, y: number, layer: PlayerLayer, tier: Enemy['tier'] = 'normal'): void {
     const r = Math.random();
+    const isDefense = this.phaseKind === 'defense';
+    const defTier = isDefense ? this.getDefenseDistrictTier() : 0;
+    const eqThreshold = isDefense ? 0.28 + defTier * 0.02 : 0.24;
     if (r < 0.06) {
       // Rare ammo refill drop (only refills limited-use weapons, never special gear!)
       this.drops.push({ id: this.nextEntityId++, type: 'ammo', layer, x, y, ttl: 90, collected: false });
-    } else if (r < 0.24) {
+    } else if (r < eqThreshold) {
       const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-      const eq = rollEquipmentDrop(tier, mult);
+      const rarityBoost = isDefense ? Math.min(4, Math.floor((defTier + 1) / 2)) : 0;
+      const forceWeapon = isDefense && defTier >= 6 && Math.random() < 0.8;
+      const eq = rollEquipmentDrop(tier, mult, rarityBoost, forceWeapon);
       this.drops.push({ id: this.nextEntityId++, type: 'equipment', equipment: eq, layer, x, y, ttl: 90, collected: false });
-    } else if (r < 0.5) {
+    } else if (r < 0.54) {
       this.drops.push({ id: this.nextEntityId++, type: 'max_hp', layer, x, y, ttl: 45, collected: false });
     } else {
       const hr = Math.random();
@@ -2873,11 +3062,41 @@ export class GameEngine {
           }
         }
 
+        // Defense enemy priority:
+        // If server is closer than player -> rush to CONTACT server (no firing at server)
+        // If player is closer -> engage & attack player with weapon
+        if (
+          this.phaseKind === 'defense' &&
+          this.dataServer &&
+          !this.dataServer.completed &&
+          this.dataServer.mode === 'defend'
+        ) {
+          const ds = this.dataServer;
+          const distToServer = Math.hypot(ds.x - e.x, ds.y - e.y);
+          if (distToServer < distToPlayer) {
+            const angToS = Math.atan2(ds.y - e.y, ds.x - e.x);
+            e.angle = angToS;
+            e.targetAngle = angToS;
+            const contactDist = 0.85 + e.radius * 0.45;
+            if (distToServer > contactDist) {
+              const step = e.speed * dt;
+              this.moveEnemy(e, e.x + Math.cos(angToS) * step, e.y + Math.sin(angToS) * step);
+            }
+            continue;
+          }
+        }
+
         const angToP = Math.atan2(this.player.y - e.y, this.player.x - e.x);
         e.angle = angToP;
         e.targetAngle = angToP;
 
-        const stopDist = e.role === 'gun' ? 3.8 : e.role === 'boss' || e.role === 'mid_boss' ? 4.5 : 0.72;
+        const stopDist = e.isSniper
+          ? 7.2
+          : e.role === 'gun'
+          ? 3.8
+          : e.role === 'boss' || e.role === 'mid_boss'
+          ? 4.5
+          : 0.72;
         if (distToPlayer > stopDist) {
           const step = e.speed * dt;
           const nx = e.x + Math.cos(angToP) * step;
@@ -2885,18 +3104,26 @@ export class GameEngine {
           this.moveEnemy(e, nx, ny);
         }
 
-        // Attack (with crisp danmaku patterns on assault/defense!)
-        const effectiveAttackRange = e.coneRange >= 100 ? (e.role === 'gun' ? 9.5 : 4.5) : e.coneRange;
+        // Attack (sniper fires fast high-range shot; assault/defense guns use spread)
+        const effectiveAttackRange = e.isSniper
+          ? 14.5
+          : e.coneRange >= 100
+          ? e.role === 'gun'
+            ? 9.5
+            : 4.5
+          : e.coneRange;
         if (e.attackCooldown <= 0 && distToPlayer <= effectiveAttackRange) {
           const dmg = Math.max(1, Math.round(e.baseDamage * mult));
           if (e.role === 'boss' || e.role === 'mid_boss') {
             this.fireBossPattern(e, dmg);
             e.attackCooldown = e.attackInterval;
+          } else if (e.isSniper) {
+            this.fireEnemyBullet(e, angToP, dmg, SPEEDS.ENEMY_BULLET * 1.9, false);
+            e.attackCooldown = e.attackInterval;
           } else if (e.role === 'gun') {
             const isDanmakuPhase =
               this.phaseKind === 'assault_kill_wave' ||
-              this.phaseKind === 'assault_timed_wave' ||
-              this.phaseKind === 'defense';
+              this.phaseKind === 'assault_timed_wave';
             if (isDanmakuPhase) {
               // 3-way danmaku spread
               for (let s = -1; s <= 1; s++) {
@@ -3491,7 +3718,7 @@ export class GameEngine {
       objectiveLabel: this.dataServer
         ? this.dataServer.mode === 'collect'
           ? `データ収集 ${Math.round((this.dataServer.progress / this.dataServer.targetTime) * 100)}%`
-          : `データ防衛 ${Math.round((this.dataServer.progress / this.dataServer.targetTime) * 100)}%`
+          : `防衛 残り ${Math.max(0, Math.ceil(this.dataServer.targetTime - this.dataServer.progress))}s`
         : this.waveConfig.mode === 'kill'
         ? `撃破 ${this.player.kills}/${this.waveConfig.targetDefeats}`
         : this.waveConfig.mode === 'timed'
@@ -3508,8 +3735,18 @@ export class GameEngine {
           : this.waveConfig.mode === 'timed'
           ? `WAVE ${this.currentWave} (増援まで ${Math.max(0, Math.ceil(this.waveSpawnTimer))}s)`
           : this.dataServer?.mode === 'defend'
-          ? `防衛波 ${this.currentWave}`
+          ? `WAVE ${this.currentWave} (次 ${Math.max(0, Math.ceil(this.waveSpawnTimer))}s)`
           : undefined,
+      defenseLockPercent:
+        this.dataServer?.mode === 'defend' ? Math.round(this.dataServer.lockPercent ?? 0) : undefined,
+      defenseRemainingSec:
+        this.dataServer?.mode === 'defend'
+          ? Math.max(0, Math.ceil(this.dataServer.targetTime - this.dataServer.progress))
+          : undefined,
+      defensePlayerTooFar:
+        this.dataServer?.mode === 'defend' ? Boolean(this.dataServer.playerTooFar) : undefined,
+      defenseTouchingCount:
+        this.dataServer?.mode === 'defend' ? this.dataServer.touchingEnemies ?? 0 : undefined,
       activeNpcLine: this.activeNpcLine ? { ...this.activeNpcLine } : null,
       dialoguesCollected: this.dialoguesCollected,
       dialogueTotal: this.dialogueTotal,
@@ -3762,19 +3999,34 @@ export class GameEngine {
       const isDefend = ds.mode === 'defend';
       const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006);
 
+      const isDanger =
+        isDefend && (Boolean(ds.playerTooFar) || (ds.touchingEnemies ?? 0) > 0);
       ctx.save();
-      // Zone ring
-      ctx.strokeStyle = isDefend ? `rgba(245, 158, 11, ${0.4 + pulse * 0.3})` : `rgba(6, 182, 212, ${0.45 + pulse * 0.3})`;
-      ctx.lineWidth = 2.5;
+      // Zone ring (5-tile perimeter on defense!)
+      ctx.strokeStyle = isDanger
+        ? `rgba(220, 38, 38, ${0.55 + pulse * 0.35})`
+        : isDefend
+        ? `rgba(245, 158, 11, ${0.42 + pulse * 0.25})`
+        : `rgba(6, 182, 212, ${0.45 + pulse * 0.3})`;
+      ctx.lineWidth = isDanger ? 3 : 2.5;
       ctx.setLineDash([6, 4]);
       ctx.beginPath();
       ctx.arc(sx, sy, ds.radius * cellPx, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Progress arc
-      if (pct > 0) {
-        ctx.strokeStyle = isDefend ? '#f59e0b' : '#06b6d4';
+      // Progress / Lock arc
+      if (isDefend) {
+        const lockRatio = Math.min(1, (ds.lockPercent ?? 0) / 100);
+        if (lockRatio > 0) {
+          ctx.strokeStyle = '#dc2626';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.arc(sx, sy, Math.max(20, cellPx * 1.0), -Math.PI / 2, -Math.PI / 2 + lockRatio * Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (pct > 0) {
+        ctx.strokeStyle = '#06b6d4';
         ctx.lineWidth = 5;
         ctx.beginPath();
         ctx.arc(sx, sy, Math.max(18, cellPx * 0.9), -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
@@ -3782,8 +4034,8 @@ export class GameEngine {
       }
 
       // Server rack body
-      const bw = Math.max(20, cellPx * 0.95);
-      ctx.fillStyle = isDefend ? '#b45309' : '#0e7490';
+      const bw = Math.max(22, cellPx * 1.0);
+      ctx.fillStyle = isDanger ? '#b91c1c' : isDefend ? '#b45309' : '#0e7490';
       ctx.fillRect(sx - bw / 2, sy - bw / 2, bw, bw);
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2;
@@ -3792,14 +4044,24 @@ export class GameEngine {
       ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(isDefend ? '防衛' : 'DB', sx, sy);
+      ctx.fillText(isDefend ? 'SRV' : 'DB', sx, sy);
 
       // Label above server
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-      ctx.fillRect(sx - 44, sy - bw / 2 - 20, 88, 16);
+      const boxW = isDefend ? 124 : 88;
+      ctx.fillStyle = isDanger ? 'rgba(153, 27, 27, 0.92)' : 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(sx - boxW / 2, sy - bw / 2 - 20, boxW, 16);
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 9px sans-serif';
-      ctx.fillText(`${ds.label} ${Math.round(pct * 100)}%`, sx, sy - bw / 2 - 12);
+      if (isDefend) {
+        const rem = Math.max(0, Math.ceil(ds.targetTime - ds.progress));
+        ctx.fillText(
+          `${ds.label} ${rem}s / LOCK ${Math.round(ds.lockPercent ?? 0)}%`,
+          sx,
+          sy - bw / 2 - 12
+        );
+      } else {
+        ctx.fillText(`${ds.label} ${Math.round(pct * 100)}%`, sx, sy - bw / 2 - 12);
+      }
 
       // Edge directional guide arrow if server is off-screen
       const margin = 44;
@@ -4575,6 +4837,17 @@ export class GameEngine {
           ? '#ea580c'
           : '#eab308';
       ctx.fillRect(bx, by, bw * ratio, bh);
+    }
+
+    // Subtle trait marker for special defense unit types (高速 / 狙撃 / 不動)
+    if (e.unitLabel) {
+      ctx.save();
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = e.knockbackResist ? '#334155' : e.isSniper ? '#dc2626' : '#d97706';
+      ctx.fillText(e.unitLabel, sx, sy - e.radius * cellPx - 11);
+      ctx.restore();
     }
   }
 

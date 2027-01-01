@@ -263,7 +263,9 @@ export interface DroppedEquipment {
  */
 export function rollEquipmentDrop(
   tier: EnemyTier,
-  effectiveMultiplier: number
+  effectiveMultiplier: number,
+  rarityBoost = 0,
+  forceWeapon = false
 ): DroppedEquipment {
   const attenuation = TIER_RARITY_ATTENUATION[tier];
   const keepFactor = 1 - attenuation; // 0.2, 0.7, 1.0
@@ -274,26 +276,48 @@ export function rollEquipmentDrop(
       1,
       Math.round(
         dropLv.rarityCap * (0.35 + 0.65 * keepFactor) +
+          rarityBoost +
           (Math.random() < keepFactor * 0.45 ? 1 : 0)
       )
     )
   );
+  const minRarity = rarityBoost >= 2 ? Math.min(maxRarity, Math.max(1, rarityBoost)) : 1;
 
-  const isWeapon = Math.random() < 0.7;
+  const isWeapon = forceWeapon || Math.random() < 0.7;
   if (isWeapon) {
     const all = getAllEffectiveWeapons();
+    const effectiveMultFloor = Math.max(effectiveMultiplier, rarityBoost > 0 ? 1 + rarityBoost * 8 : 1);
     const pool = all.filter(
-      (w) => w.dropMinMultiplier <= Math.max(1, effectiveMultiplier) && w.rarity <= maxRarity
+      (w) =>
+        w.dropMinMultiplier <= Math.max(1, effectiveMultFloor) &&
+        w.rarity <= maxRarity &&
+        w.rarity >= minRarity
     );
-    const pick = pool.length > 0 ? pool : all.filter((w) => w.rarity === 1);
+    const fallbackPool = all.filter((w) => w.rarity <= maxRarity && w.rarity >= 1);
+    const pick =
+      pool.length > 0
+        ? pool
+        : fallbackPool.length > 0
+        ? fallbackPool
+        : all.filter((w) => w.rarity === 1);
     const chosen = pick[Math.floor(Math.random() * pick.length)];
     return { kind: 'weapon', itemId: chosen.id, name: chosen.name, rarity: chosen.rarity };
   }
   const allArmors = getAllEffectiveArmors();
+  const effectiveMultFloor = Math.max(effectiveMultiplier, rarityBoost > 0 ? 1 + rarityBoost * 8 : 1);
   const pool = allArmors.filter(
-    (a) => a.dropMinMultiplier <= Math.max(1, effectiveMultiplier) && a.rarity <= maxRarity
+    (a) =>
+      a.dropMinMultiplier <= Math.max(1, effectiveMultFloor) &&
+      a.rarity <= maxRarity &&
+      a.rarity >= minRarity
   );
-  const pick = pool.length > 0 ? pool : allArmors.filter((a) => a.rarity === 1);
+  const fallbackPool = allArmors.filter((a) => a.rarity <= maxRarity && a.rarity >= 1);
+  const pick =
+    pool.length > 0
+      ? pool
+      : fallbackPool.length > 0
+      ? fallbackPool
+      : allArmors.filter((a) => a.rarity === 1);
   const chosen = pick[Math.floor(Math.random() * pick.length)];
   return { kind: 'armor', itemId: chosen.id, name: chosen.name, rarity: chosen.rarity };
 }

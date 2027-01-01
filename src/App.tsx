@@ -217,6 +217,7 @@ export default function App() {
   const [driveStatus, setDriveStatus] = useState('');
   const [driveError, setDriveError] = useState('');
   const [driveLastSavedAt, setDriveLastSavedAt] = useState('');
+  const [driveFileExists, setDriveFileExists] = useState<boolean | null>(null);
 
   useEffect(() => {
     return subscribeDriveAuth((u) => {
@@ -224,6 +225,7 @@ export default function App() {
       if (!u) {
         setDriveStatus('');
         setDriveError('');
+        setDriveFileExists(null);
       }
     });
   }, []);
@@ -342,6 +344,7 @@ export default function App() {
             setSaveText(exported.saveText);
             const saved = await saveTextToDrive(exported.saveText);
             setDriveLastSavedAt(saved.modifiedTime);
+            setDriveFileExists(true);
             setDriveStatus('Googleドライブへ自動セーブしました');
             setDriveError('');
           } catch (err) {
@@ -359,7 +362,7 @@ export default function App() {
   );
 
   const performEncryptedSave = useCallback(
-    async (payload: SavePayload, reason: string) => {
+    async (payload: SavePayload, reason: string): Promise<string | null> => {
       try {
         const enriched: SavePayload = { ...payload, profile: profileRef.current };
         const res = await exportEncryptedSaveText(enriched);
@@ -371,6 +374,7 @@ export default function App() {
           `${reason}: 暗号化セーブテキスト発行完了`,
           `SHA-256=${res.envelope.sha256.slice(0, 16)}… · クラス=${profileRef.current.bodyClass} · ${payload.difficultyKey}`
         );
+        return res.saveText;
       } catch (err) {
         setSaveFeedback('セーブテキストの作成に失敗しました。');
         pushLog(
@@ -378,6 +382,7 @@ export default function App() {
           '暗号化セーブ作成に失敗しました',
           err instanceof Error ? err.message : String(err)
         );
+        return null;
       }
     },
     [pushLog]
@@ -440,6 +445,7 @@ export default function App() {
       setSaveText(exported.saveText);
       const saved = await saveTextToDrive(exported.saveText);
       setDriveLastSavedAt(saved.modifiedTime);
+      setDriveFileExists(true);
       setDriveStatus(
         saved.created
           ? 'Googleドライブにセーブファイルを新規作成しました'
@@ -463,9 +469,11 @@ export default function App() {
     try {
       const loaded = await loadTextFromDrive();
       if (!loaded) {
-        setDriveStatus('Googleドライブにセーブファイルがまだありません');
+        setDriveFileExists(false);
+        setDriveStatus('Googleドライブにセーブファイルがまだありません。「ドライブに新規保存」で作成できます。');
         return;
       }
+      setDriveFileExists(true);
       const ok = await handleImportSaveText(loaded.text);
       if (ok) {
         setDriveLastSavedAt(loaded.modifiedTime);
@@ -495,16 +503,21 @@ export default function App() {
       if (profileRef.current.driveAutoSync !== false) {
         const loaded = await loadTextFromDrive();
         if (loaded) {
+          setDriveFileExists(true);
           const ok = await handleImportSaveText(loaded.text);
           if (ok) {
             setDriveLastSavedAt(loaded.modifiedTime);
             setDriveStatus('Googleドライブから最新のセーブデータを自動読み込みしました');
           }
         } else {
-          setDriveStatus('接続完了（ドライブ上にまだセーブはありません）');
+          setDriveFileExists(false);
+          setDriveStatus('接続完了（ドライブ上にまだセーブはありません。「ドライブに新規保存」で作成できます）');
         }
       }
     } catch (err) {
+      if (err instanceof DriveAuthError && err.isAuthExpired) {
+        setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
+      }
       setDriveError(err instanceof Error ? err.message : 'Googleログインに失敗しました');
     } finally {
       setDriveBusy(false);
@@ -516,6 +529,7 @@ export default function App() {
     try {
       await signOutGoogleDrive();
       setDriveUser(null);
+      setDriveFileExists(null);
       setDriveStatus('Googleドライブ連携を解除しました');
       setDriveError('');
     } finally {
@@ -1089,6 +1103,27 @@ export default function App() {
                   />
                 </div>
               )}
+              {hud.phaseKind === 'defense' && typeof hud.defenseLockPercent === 'number' && (
+                <div className="w-full space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
+                    <span className={hud.defenseLockPercent >= 70 || hud.defensePlayerTooFar || (hud.defenseTouchingCount || 0) > 0 ? 'text-red-700' : 'text-slate-700'}>
+                      サーバーロック {hud.defenseLockPercent}%
+                    </span>
+                    <span className="font-mono text-red-700">
+                      {hud.defensePlayerTooFar ? '範囲外(+10%/s) ' : ''}
+                      {(hud.defenseTouchingCount || 0) > 0 ? `接触${hud.defenseTouchingCount}体` : ''}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className={`h-full transition-[width] duration-100 ${
+                        hud.defenseLockPercent >= 70 ? 'bg-red-600' : 'bg-rose-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, hud.defenseLockPercent))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
               {hud.phaseKind === 'intel' && (
                 <div className="font-mono text-[10px] text-cyan-800">
                   撃破 {hud.kills || 0}体 · 発見 {hud.alertsTriggered || 0}回
@@ -1633,10 +1668,8 @@ export default function App() {
         onTeleportMidBoss={() => engineRef.current?.teleportNearMidBoss()}
         onTeleportBoss={() => engineRef.current?.teleportNearBoss()}
         onSaveNow={() => {
-          if (inMission) return;
-          if (engineRef.current) {
-            void performEncryptedSave(engineRef.current.getSavePayload(), '手動セーブ');
-          }
+          if (inMission || !engineRef.current) return Promise.resolve(null);
+          return performEncryptedSave(engineRef.current.getSavePayload(), '手動セーブ');
         }}
         onImportSaveText={handleImportSaveText}
         onVerifyNow={() => {
@@ -1655,6 +1688,7 @@ export default function App() {
         driveStatus={driveStatus}
         driveError={driveError}
         driveLastSavedAt={driveLastSavedAt}
+        driveFileExists={driveFileExists}
         onDriveSignIn={() => void handleDriveSignIn()}
         onDriveSignOut={() => void handleDriveSignOut()}
         onDriveSave={() => void handleDriveSave()}

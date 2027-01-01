@@ -1,3 +1,4 @@
+import { getBgmTrackByStage } from './bgmTracks';
 import type { OperatorCallout, OperatorLogEntry, StagePhaseKind } from './types';
 
 export interface RegionPalette {
@@ -382,9 +383,9 @@ export function getStagePhaseInfo(stageId: number): {
     return {
       phase: 'defense',
       episodeInRegion: ep,
-      label: 'データセンター防衛戦',
-      warning: 'データ転送完了までデータセンター前を守り抜け！周囲から敵弾幕が押し寄せる。',
-      recommended: '連射武器・弾幕を遮る盾・範囲制圧装備',
+      label: 'サーバー防衛戦',
+      warning: '中央の防衛サーバーから半径5マス以内を維持して90秒間耐え抜け！5秒毎の波状攻撃で敵が接触するとロックが進行（100%で敗北）。',
+      recommended: '連射武器・範囲制圧・ノックバック武器',
     };
   }
   if (ep <= 5) {
@@ -445,18 +446,8 @@ export function getStageIntel(stageId: number): StageIntel {
   const region = getRegionForStage(stageId);
   const phaseInfo = getStagePhaseInfo(stageId);
   const ep = phaseInfo.episodeInRegion;
-  const bgmLabel =
-    stageId === 100
-      ? `${region.bgmCore}（東京・最終ボス壮大アレンジ）`
-      : ep === 10
-      ? `${region.bgmCore}（${region.themeLabel}・ボス壮大アレンジ）`
-      : ep >= 6
-      ? `${region.bgmCore}（強襲・アップテンポアレンジ）`
-      : ep >= 4
-      ? `${region.bgmCore}（拠点接近・高揚アレンジ）`
-      : ep === 3
-      ? `${region.bgmCore}（防衛戦アレンジ）`
-      : `${region.bgmCore}（コンセプト主題）`;
+  const { track: bgmTrack, variantNote } = getBgmTrackByStage(stageId);
+  const bgmLabel = `${bgmTrack.title}（${variantNote}）`;
 
   const layers = [
     '地上(黒)',

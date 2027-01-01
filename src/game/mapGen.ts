@@ -277,7 +277,7 @@ function buildStageLayoutGrid(seed: number, stageId: number): StageLayoutGrid {
       : phaseKind === 'intel'
       ? 8
       : phaseKind === 'defense'
-      ? 22
+      ? 62
       : START_CELL.x;
   const startY =
     phaseKind === 'assault_kill_wave' || phaseKind === 'assault_timed_wave'
@@ -285,25 +285,25 @@ function buildStageLayoutGrid(seed: number, stageId: number): StageLayoutGrid {
       : phaseKind === 'intel'
       ? 8
       : phaseKind === 'defense'
-      ? 22
+      ? 60
       : START_CELL.y;
   const bossX = phaseKind === 'boss_duel' ? 60 : BOSS_CELL.x;
   const bossY = phaseKind === 'boss_duel' ? 60 : BOSS_CELL.y;
   const midBossX = MID_BOSS_CELL.x + Math.round((rng() - 0.5) * 10);
   const midBossY = MID_BOSS_CELL.y + Math.round((rng() - 0.5) * 10);
   const hasMidBoss =
-    phaseKind === 'approach' || phaseKind === 'intel' || phaseKind === 'defense';
+    phaseKind === 'approach' || phaseKind === 'intel';
   const dataServerX =
     phaseKind === 'intel'
       ? MAP_SIZE - 10
       : phaseKind === 'defense'
-      ? 24
+      ? 60
       : -1;
   const dataServerY =
     phaseKind === 'intel'
       ? MAP_SIZE - 10
       : phaseKind === 'defense'
-      ? 24
+      ? 60
       : -1;
 
   const chamberCenters: Array<{ x: number; y: number; r: number }> = [
@@ -547,11 +547,16 @@ function buildStageLayoutGrid(seed: number, stageId: number): StageLayoutGrid {
       addWallLine(18, 14, 24, 14, 1, 1);
       addWallLine(MAP_SIZE - 26, MAP_SIZE - 18, MAP_SIZE - 18, MAP_SIZE - 18, 1, 1);
     } else if (phaseKind === 'defense') {
-      // Defensive barricades & forward bunker ring around Data Center
-      carveDisc(dataServerX, dataServerY, 9);
-      addWallRing(dataServerX, dataServerY, 12, 1, [0.4, 1.3, 2.5, 4.1, 5.2]);
-      carveRect(dataServerX - 2, 4, dataServerX + 2, MAP_SIZE - 5);
-      carveRect(4, dataServerY - 2, MAP_SIZE - 5, dataServerY + 2);
+      // Wide central defense arena with server + player adjacent at (60,60), open 4-way wave lanes
+      carveDisc(dataServerX, dataServerY, 13);
+      addWallRing(dataServerX, dataServerY, 15, 1, [0, Math.PI / 2, Math.PI, Math.PI * 1.5, 0.78, 2.35, 3.92, 5.5]);
+      carveRect(dataServerX - 3, 4, dataServerX + 3, MAP_SIZE - 5);
+      carveRect(4, dataServerY - 3, MAP_SIZE - 5, dataServerY + 3);
+      // Small low cover pockets near perimeter of the 5-cell defense zone
+      addWallLine(dataServerX - 6, dataServerY - 6, dataServerX - 5, dataServerY - 6, 1, 1);
+      addWallLine(dataServerX + 5, dataServerY - 6, dataServerX + 6, dataServerY - 6, 1, 1);
+      addWallLine(dataServerX - 6, dataServerY + 6, dataServerX - 5, dataServerY + 6, 1, 1);
+      addWallLine(dataServerX + 5, dataServerY + 6, dataServerX + 6, dataServerY + 6, 1, 1);
     } else if (phaseKind === 'assault_kill_wave' || phaseKind === 'assault_timed_wave') {
       // Wide central arena with 4-way breach avenues for reinforcements from top/bottom/left/right
       carveDisc(60, 60, 22);
@@ -947,12 +952,15 @@ export function generateAntNestWorld(
       dataServer = {
         x: layout.dataServerX + 0.5,
         y: layout.dataServerY + 0.5,
-        radius: 3.2,
+        radius: 5.0,
         progress: 0,
-        targetTime: 36,
+        targetTime: 90,
         mode: 'defend',
         completed: false,
-        label: 'データセンター',
+        label: '防衛サーバー',
+        lockPercent: 0,
+        touchingEnemies: 0,
+        playerTooFar: false,
       };
     } else if (layout.phaseKind === 'approach') {
       // Wandering civilians mixed into the approach area
@@ -981,15 +989,18 @@ export function generateAntNestWorld(
     }
 
     // Opening tactical encounter cluster near start chamber
-    if (layout.phaseKind !== 'intel') {
-      enemies.push(makeEnemy('normal', 'ground', layout.startX + 5.5, layout.startY + 1.5, Math.PI));
-      enemies.push(makeEnemy('gun', region.hasAirThreat ? 'air' : 'ground', layout.startX + 4.5, layout.startY - 3.5, Math.PI / 2));
-      enemies.push(makeEnemy('shield', 'ground', layout.startX + 8.5, layout.startY + 3.5, Math.PI));
-    } else {
+    if (layout.phaseKind === 'intel') {
       // Intel stages: patrolling sentries that can be dodged in stealth
       enemies.push(makeEnemy('normal', 'ground', layout.startX + 9.5, layout.startY + 3.5, Math.PI));
       enemies.push(makeEnemy('gun', 'ground', layout.dataServerX - 2.5, layout.dataServerY - 3.5, Math.PI / 2));
       enemies.push(makeEnemy('gun', region.hasAirThreat ? 'air' : 'ground', layout.dataServerX + 3.5, layout.dataServerY + 2.5, Math.PI));
+    } else if (layout.phaseKind === 'defense') {
+      // Defense stages spawn clean 5-second waves dynamically in engine.ts!
+      // No cluttered random enemies standing around at t=0.
+    } else {
+      enemies.push(makeEnemy('normal', 'ground', layout.startX + 5.5, layout.startY + 1.5, Math.PI));
+      enemies.push(makeEnemy('gun', region.hasAirThreat ? 'air' : 'ground', layout.startX + 4.5, layout.startY - 3.5, Math.PI / 2));
+      enemies.push(makeEnemy('shield', 'ground', layout.startX + 8.5, layout.startY + 3.5, Math.PI));
     }
 
     if (layout.hasMidBoss && layout.phaseKind === 'approach') {
@@ -1028,7 +1039,7 @@ export function generateAntNestWorld(
       layout.phaseKind === 'intel'
         ? 95
         : layout.phaseKind === 'defense'
-        ? 145
+        ? 0
         : 120; // approach has fewer enemies than assault overall pressure
     const targetTotalEnemies = wallCount + mobileTarget;
 
@@ -1213,13 +1224,33 @@ export function generateWorldFromCustomMap(
     enemies.push(makeEnemy(ent.role, ent.homeLayer, ent.x, ent.y, ent.angle));
   }
 
+  const customPhase = getStagePhaseKindForId(custom.stageId);
+  const customStartX = customPhase === 'defense' ? 62 : custom.startX;
+  const customStartY = customPhase === 'defense' ? 60 : custom.startY;
+  const customDataServer: DataServerObjective | null =
+    customPhase === 'defense'
+      ? {
+          x: 60.5,
+          y: 60.5,
+          radius: 5.0,
+          progress: 0,
+          targetTime: 90,
+          mode: 'defend',
+          completed: false,
+          label: '防衛サーバー',
+          lockPercent: 0,
+          touchingEnemies: 0,
+          playerTooFar: false,
+        }
+      : null;
+
   return {
     enemies,
     nextId,
     wallLookup,
     totalWallCount: wallCount,
     npcs: [],
-    dataServer: null,
+    dataServer: customDataServer,
     waveConfig: {
       mode: 'none',
       maxWaves: 0,
@@ -1227,8 +1258,8 @@ export function generateWorldFromCustomMap(
       intervalSec: 0,
       targetDefeats: 0,
     },
-    startPos: { x: custom.startX, y: custom.startY },
+    startPos: { x: customStartX, y: customStartY },
     bossPos: { x: BOSS_CELL.x, y: BOSS_CELL.y },
-    phaseKind: getStagePhaseKindForId(custom.stageId),
+    phaseKind: customPhase,
   };
 }

@@ -1,12 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Music, Play, RotateCcw, Sliders, Square, Volume2, VolumeX } from 'lucide-react';
 import { SE_CATALOG, SeId, SePersistedState, soundFX } from '../game/audio';
-import {
-  BGM_ARRANGEMENT_LIST,
-  BGM_TRACK_LIST,
-  BgmArrangement,
-  bgmFX,
-} from '../game/bgm';
+import { BGM_50_TRACKS, BgmSlotKind, bgmFX } from '../game/bgm';
 import { GameConfig } from '../game/types';
 
 interface AudioEditorProps {
@@ -16,10 +11,24 @@ interface AudioEditorProps {
 
 type AudioSection = 'bgm' | 'se' | 'other';
 
+const DISTRICT_SHORT_LABELS = [
+  '1.沖縄',
+  '2.九州',
+  '3.中国',
+  '4.四国',
+  '5.近畿',
+  '6.中部',
+  '7.東北',
+  '8.北海道',
+  '9.関東',
+  '10.東京',
+];
+
 export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
   const [section, setSection] = useState<AudioSection>('bgm');
-  const [playingKey, setPlayingKey] = useState<string | null>(null);
-  const [selectedArrangement, setSelectedArrangement] = useState<BgmArrangement>('concept');
+  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
+  const [districtFilter, setDistrictFilter] = useState<number>(0); // 0 = all 40, 1..10 = specific district
+  const [slotFilter, setSlotFilter] = useState<'all' | BgmSlotKind>('all');
   const [undergroundPreview, setUndergroundPreview] = useState<boolean>(() => bgmFX.isUnderground());
   const [drumLevel, setDrumLevel] = useState<number>(() => bgmFX.getDrumLevel());
   const [seState, setSeState] = useState<SePersistedState>(() => soundFX.getState());
@@ -32,36 +41,31 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
   const bgmVolume = config.bgmVolume ?? 0.7;
   const bgmMuted = Boolean(config.bgmMuted);
 
-  const handleToggleTrack = (idx: number, arr: BgmArrangement = selectedArrangement) => {
-    const key = `${idx}:${arr}`;
-    if (playingKey === key) {
+  const filteredTracks = useMemo(() => {
+    return BGM_50_TRACKS.filter((t) => {
+      if (districtFilter !== 0 && t.districtId !== districtFilter) return false;
+      if (slotFilter !== 'all' && t.slotKind !== slotFilter) return false;
+      return true;
+    });
+  }, [districtFilter, slotFilter]);
+
+  const handleToggleTrack = (trackId: string, tempoScale = 1.0) => {
+    if (playingTrackId === trackId) {
       bgmFX.stop();
-      setPlayingKey(null);
+      setPlayingTrackId(null);
       return;
     }
-    setSelectedArrangement(arr);
     bgmFX.setSettings(true, bgmVolume, false);
-    bgmFX.previewTrack(idx, undergroundPreview, arr);
-    setPlayingKey(key);
+    bgmFX.previewTrackById(trackId, undergroundPreview, tempoScale);
+    setPlayingTrackId(trackId);
     if (bgmMuted) {
       onUpdateConfig({ bgmMuted: false });
     }
   };
 
-  const handleSelectArrangement = (arr: BgmArrangement) => {
-    setSelectedArrangement(arr);
-    if (playingKey) {
-      const idx = Number(playingKey.split(':')[0]);
-      if (Number.isFinite(idx)) {
-        bgmFX.previewTrack(idx, undergroundPreview, arr);
-        setPlayingKey(`${idx}:${arr}`);
-      }
-    }
-  };
-
   const handleStopBgm = () => {
     bgmFX.stop();
-    setPlayingKey(null);
+    setPlayingTrackId(null);
   };
 
   const handleToggleUnderground = (next: boolean) => {
@@ -102,6 +106,21 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
 
   const categories = ['攻撃', '命中・撃破', '環境・警報', '回収・結果'] as const;
 
+  const slotBadgeColor = (kind: BgmSlotKind) => {
+    switch (kind) {
+      case 'intel':
+        return 'bg-teal-100 text-teal-900';
+      case 'defense':
+        return 'bg-indigo-100 text-indigo-900';
+      case 'approach':
+        return 'bg-sky-100 text-sky-900';
+      case 'assault':
+        return 'bg-amber-100 text-amber-900';
+      case 'boss':
+        return 'bg-rose-100 text-rose-900';
+    }
+  };
+
   return (
     <div className="flex h-full w-full flex-col bg-slate-50 text-slate-900 overflow-hidden">
       {/* Header */}
@@ -111,9 +130,9 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
             <Volume2 className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-slate-900">音源設定（BGM / SE / その他の音）</h2>
+            <h2 className="text-sm font-bold text-slate-900">音源設定（全50曲BGM / SE / その他の音）</h2>
             <p className="text-[11px] text-slate-500">
-              全10自治区のコンセプト曲×5段階アレンジ・SE・環境フィルターを分けて試聴・調整できます（移動時の足音SEなし）
+              10自治区×各5曲（計50曲・独立作曲）を滑らかなレガート＆残響エンジンで試聴・調整できます
             </p>
           </div>
         </div>
@@ -121,7 +140,7 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
         <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs">
           {(
             [
-              { id: 'bgm', label: '曲（BGM）', icon: Music },
+              { id: 'bgm', label: '曲（全50曲）', icon: Music },
               { id: 'se', label: 'SE（効果音）', icon: Volume2 },
               { id: 'other', label: 'その他の音', icon: Sliders },
             ] as const
@@ -256,19 +275,19 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
             </div>
           </div>
 
-          {/* Section: BGM */}
+          {/* Section: BGM (50 individual tracks) */}
           {section === 'bgm' && (
             <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    5段階フェーズ楽曲 × 10自治区モチーフ（4小節構成・不協和音なし）
+                    全50曲ライブラリ（10自治区 × 各5曲・独立作曲）
                   </h3>
                   <p className="text-xs text-slate-500">
-                    {BGM_ARRANGEMENT_LIST.find((a) => a.id === selectedArrangement)?.detail}
+                    1〜2話（コンセプト）／3話（防衛）／4〜5話（接近・高揚）／6〜9話（強襲）／10話（ボス決戦）のすべてに専用曲を収録しています。
                   </p>
                 </div>
-                {playingKey !== null && (
+                {playingTrackId !== null && (
                   <button
                     type="button"
                     onClick={handleStopBgm}
@@ -280,60 +299,103 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
                 )}
               </div>
 
-              {/* 5-stage arrangement selector */}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-                {BGM_ARRANGEMENT_LIST.map((arr) => {
-                  const active = selectedArrangement === arr.id;
-                  return (
+              {/* District filter */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDistrictFilter(0)}
+                    className={`rounded border px-2.5 py-1 font-semibold transition-colors ${
+                      districtFilter === 0
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    全自治区（50曲）
+                  </button>
+                  {DISTRICT_SHORT_LABELS.map((label, i) => {
+                    const id = i + 1;
+                    const active = districtFilter === id;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => setDistrictFilter(id)}
+                        className={`rounded border px-2 py-1 font-medium transition-colors ${
+                          active
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Role filter */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {(
+                    [
+                      { id: 'all', label: '全役割' },
+                      { id: 'intel', label: '1〜2話：潜入' },
+                      { id: 'defense', label: '3話：防衛' },
+                      { id: 'approach', label: '4〜5話：接近・高揚' },
+                      { id: 'assault', label: '6〜9話：強襲' },
+                      { id: 'boss', label: '10話：ボス' },
+                    ] as const
+                  ).map((r) => (
                     <button
-                      key={arr.id}
+                      key={r.id}
                       type="button"
-                      onClick={() => handleSelectArrangement(arr.id)}
-                      className={`rounded-md border px-2.5 py-2 text-left transition-colors ${
-                        active
-                          ? 'border-blue-600 bg-blue-600 text-white'
-                          : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                      onClick={() => setSlotFilter(r.id)}
+                      className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                        slotFilter === r.id
+                          ? 'border-slate-700 bg-slate-700 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono opacity-85">
-                        <span>{arr.stageRange}</span>
-                      </div>
-                      <div className="mt-0.5 text-xs font-bold leading-snug">{arr.label}</div>
+                      {r.label}
                     </button>
-                  );
-                })}
+                  ))}
+                  <span className="ml-auto font-mono text-[10px] text-slate-500">
+                    表示中: {filteredTracks.length}曲
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {BGM_TRACK_LIST.map((track) => {
-                  const isPlayingThis = playingKey?.startsWith(`${track.index}:`) ?? false;
+                {filteredTracks.map((track) => {
+                  const isPlayingThis = playingTrackId === track.id;
                   return (
                     <div
                       key={track.id}
-                      className={`flex flex-col justify-between gap-2.5 rounded-md border p-3 transition-colors ${
-                        isPlayingThis ? 'border-blue-500 bg-blue-50/60' : 'border-slate-200 bg-slate-50/60'
+                      className={`flex flex-col justify-between gap-2 rounded-md border p-3 transition-colors ${
+                        isPlayingThis ? 'border-blue-500 bg-blue-50/70' : 'border-slate-200 bg-slate-50/60'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-xs font-bold text-slate-900">{track.id}</span>
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${slotBadgeColor(track.slotKind)}`}>
+                              {track.roleLabel}
+                            </span>
                             <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
-                              原曲 {track.bpm} BPM
+                              {track.bpm} BPM
                             </span>
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                              {track.aiTitle}
-                            </span>
+                            <span className="font-mono text-[10px] text-slate-500">{track.keyLabel}</span>
                           </div>
-                          <div className="mt-1 text-xs font-semibold text-slate-800">{track.label}</div>
-                          <div className="mt-0.5 text-[11px] text-slate-600">{track.mood}</div>
-                          <div className="mt-0.5 font-mono text-[10px] text-slate-400">
-                            主: {track.leadWave} / 低: {track.subWave}
+                          <div className="mt-1 text-sm font-bold text-slate-900">
+                            {track.title}
                           </div>
+                          <div className="text-[11px] font-medium text-slate-600">
+                            {track.districtName}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">{track.mood}</div>
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleToggleTrack(track.index, selectedArrangement)}
+                          onClick={() => handleToggleTrack(track.id)}
                           className={`inline-flex shrink-0 items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                             isPlayingThis
                               ? 'bg-blue-600 text-white hover:bg-blue-700'
@@ -446,7 +508,7 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
           {section === 'other' && (
             <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm space-y-4">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">その他の音（環境フィルター・ドラム・静音仕様）</h3>
+                <h3 className="text-sm font-bold text-slate-900">その他の音（残響・環境フィルター・ドラム・静音仕様）</h3>
                 <p className="text-xs text-slate-500">
                   曲とSE以外の音響要素をまとめて確認・調整できます。
                 </p>
@@ -466,7 +528,7 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
                         !undergroundPreview ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 bg-white text-slate-700'
                       }`}
                     >
-                      地上モード（18000Hz）
+                      地上モード（明瞭）
                     </button>
                     <button
                       type="button"
@@ -479,24 +541,19 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        handleToggleTrack(
-                          playingKey !== null ? Number(playingKey.split(':')[0]) : 0,
-                          selectedArrangement
-                        )
-                      }
+                      onClick={() => handleToggleTrack(playingTrackId ?? 'bgm_1_1')}
                       className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
                     >
-                      {playingKey !== null ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                      {playingKey !== null ? '試聴停止' : 'BGMで聴き比べ'}
+                      {playingTrackId !== null ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                      {playingTrackId !== null ? '試聴停止' : 'BGMで聴き比べ'}
                     </button>
                   </div>
                 </div>
 
                 <div className="rounded-md border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
-                  <div className="text-xs font-bold text-slate-900">ドラム／打楽器レイヤー（キック・スネア・ハット）</div>
+                  <div className="text-xs font-bold text-slate-900">ドラム／打楽器レイヤー</div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    ホワイトノイズのスネア・ハイハットが気になる場合は、このスライダーで打楽器だけ小さく（または0%で完全にオフ）にできます。
+                    打楽器が気になる場合は、このスライダーでドラムだけ小さく（または0%で完全にオフ）にできます。
                   </p>
                   <div className="flex items-center gap-3 pt-1">
                     <input
@@ -514,12 +571,12 @@ export function AudioEditor({ config, onUpdateConfig }: AudioEditorProps) {
                 </div>
 
                 <div className="rounded-md border border-slate-200 bg-slate-50/70 p-4 space-y-1.5 md:col-span-2">
-                  <div className="text-xs font-bold text-slate-900">静音化されている音（移動・環境）</div>
+                  <div className="text-xs font-bold text-slate-900">聞き心地改善・静音仕様</div>
                   <ul className="list-disc pl-5 text-xs text-slate-600 space-y-1">
+                    <li>ハードウェア音声クロックによる先読み再生（リズムのヨレ・ぶつ切りを解消）</li>
+                    <li>レガート持続エンベロープ＋小節をまたぐ重ね和音＋自然な残響リバーブを内蔵</li>
                     <li>移動・歩行・ダッシュ時の足音SE：<strong>実装なし（常に無音）</strong></li>
-                    <li>地中接近時の自動警告ビープ（880Hz矩形波）：<strong>初期値OFF</strong>（SEタブで変更可）</li>
-                    <li>地上／地下切替音（Fキー）：<strong>初期値OFF</strong>（SEタブで変更可）</li>
-                    <li>BGMハイハット／スネアのノイズ音量：耳当たりを柔らかくするため軽減済み</li>
+                    <li>地中接近時の自動警告ビープ／地上・地下切替音：<strong>初期値OFF</strong>（SEタブで変更可）</li>
                   </ul>
                 </div>
               </div>

@@ -61,7 +61,7 @@ interface MenuModalProps {
   onDamageTest: () => void;
   onTeleportMidBoss: () => void;
   onTeleportBoss: () => void;
-  onSaveNow: () => void;
+  onSaveNow: () => Promise<string | null> | void;
   onImportSaveText: (text: string) => Promise<boolean>;
   onVerifyNow: () => void;
   onInjectTamper: () => void;
@@ -75,6 +75,7 @@ interface MenuModalProps {
   driveStatus?: string;
   driveError?: string;
   driveLastSavedAt?: string;
+  driveFileExists?: boolean | null;
   onDriveSignIn?: () => void;
   onDriveSignOut?: () => void;
   onDriveSave?: () => void;
@@ -124,6 +125,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   driveStatus = '',
   driveError = '',
   driveLastSavedAt = '',
+  driveFileExists = null,
   onDriveSignIn,
   onDriveSignOut,
   onDriveSave,
@@ -139,6 +141,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   const [gasLoading, setGasLoading] = useState(false);
   const [importInput, setImportInput] = useState('');
   const [importBusy, setImportBusy] = useState(false);
+  const [savedFileNote, setSavedFileNote] = useState('');
+  const [importFileNote, setImportFileNote] = useState('');
   const [localIsFullscreen, setLocalIsFullscreen] = useState(false);
   const [localFsNote, setLocalFsNote] = useState('');
   const isFullscreen = isFullscreenProp ?? localIsFullscreen;
@@ -310,21 +314,44 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     }
   };
 
-  const handleDownloadSaveText = () => {
-    if (!saveText) return;
-    const blob = new Blob([saveText], { type: 'text/plain;charset=utf-8' });
+  const buildSaveFilename = (date = new Date()): string => {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const yyyy = date.getFullYear();
+    const mm = pad(date.getMonth() + 1);
+    const dd = pad(date.getDate());
+    const hh = pad(date.getHours());
+    const min = pad(date.getMinutes());
+    return `${yyyy}${mm}${dd}${hh}${min}_tanshin.txt`;
+  };
+
+  const triggerTextDownload = (content: string, filename: string) => {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `単身勇者_save_${new Date().toISOString().slice(0, 10)}.txt`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadSaveText = async () => {
+    let textToSave = saveText;
+    if (!textToSave) {
+      if (inMission) return;
+      const generated = await onSaveNow();
+      if (!generated) return;
+      textToSave = generated;
+    }
+    const filename = buildSaveFilename();
+    triggerTextDownload(textToSave, filename);
+    setSavedFileNote(`保存しました: ${filename}`);
+  };
+
   const handleImportSubmit = async () => {
     setImportBusy(true);
+    setImportFileNote('');
     try {
       const ok = await onImportSaveText(importInput);
       if (ok) {
@@ -340,9 +367,23 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImportInput(reader.result);
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const text = reader.result;
+      setImportInput(text);
+      setImportBusy(true);
+      setImportFileNote(`読み込み中: ${file.name}`);
+      try {
+        const ok = await onImportSaveText(text);
+        if (ok) {
+          setImportInput('');
+          setImportFileNote(`読み込み完了: ${file.name}`);
+          onClose();
+        } else {
+          setImportFileNote(`検証に失敗しました: ${file.name}`);
+        }
+      } finally {
+        setImportBusy(false);
       }
     };
     reader.readAsText(file);
@@ -581,15 +622,20 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {WEAPON_CATALOG.filter(
-                        (w) =>
-                          w.unlockedByDefault ||
-                          hud.activeWeaponId === w.id ||
-                          (config.allWeaponsUnlocked && w.variantIndex === 0 && w.tierIndex === 0)
-                      ).map((w) => {
+                      {WEAPON_CATALOG.filter((w) => {
                         const unlocked = w.unlockedByDefault || config.allWeaponsUnlocked;
-                        const equipped = hud.activeWeaponId === w.id;
-                        return (
+                        return unlocked || hud.activeWeaponId === w.id;
+                      })
+                        .filter(
+                          (w) =>
+                            w.unlockedByDefault ||
+                            hud.activeWeaponId === w.id ||
+                            (w.variantIndex === 0 && w.tierIndex === 0)
+                        )
+                        .map((w) => {
+                          const unlocked = w.unlockedByDefault || config.allWeaponsUnlocked;
+                          const equipped = hud.activeWeaponId === w.id;
+                          return (
                           <tr key={w.id} className={equipped ? 'bg-blue-50/60' : 'bg-white'}>
                             <td className="px-3 py-2 font-medium text-slate-900">
                               {w.name}
@@ -979,11 +1025,17 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                       <button
                         type="button"
                         disabled={driveBusy || inMission || !driveUser.hasToken}
-                        onClick={() => setConfirmDriveOverwrite(true)}
+                        onClick={() => {
+                          if (driveFileExists === false) {
+                            onDriveSave?.();
+                          } else {
+                            setConfirmDriveOverwrite(true);
+                          }
+                        }}
                         className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
                       >
                         <Upload className="h-3.5 w-3.5" />
-                        今すぐドライブへ保存
+                        {driveFileExists === false ? 'ドライブに新規保存' : '今すぐドライブへ保存'}
                       </button>
                       <button
                         type="button"
@@ -1003,7 +1055,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
                     {confirmDriveOverwrite && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-                        <span>Googleドライブ上のセーブデータを現在の進行状況で上書きしますか？</span>
+                        <span>
+                          {driveFileExists === true
+                            ? 'Googleドライブ上のセーブデータを現在の進行状況で上書きしますか？'
+                            : 'Googleドライブにセーブデータを保存しますか？（既存ファイルがある場合は上書きされます）'}
+                        </span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -1013,7 +1069,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                             }}
                             className="rounded bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-700"
                           >
-                            上書き保存する
+                            {driveFileExists === true ? '上書き保存する' : '保存する'}
                           </button>
                           <button
                             type="button"
@@ -1048,14 +1104,17 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     <p className="text-xs text-slate-500">
                       {inMission
                         ? 'ミッション中はセーブできません（拠点またはクリア後に書き出しできます）。'
-                        : 'オートセーブは行いません。PBKDF2-SHA256 + AES-GCM-256 + SHA-256で暗号化し、別端末でも再開できます。'}
+                        : 'テキストを表示したうえで「ファイル保存（テキスト形式）」を押すと、年月日＋24時間時刻_tanshin.txt で保存できます。'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={inMission}
-                      onClick={onSaveNow}
+                      onClick={() => {
+                        setSavedFileNote('');
+                        void onSaveNow();
+                      }}
                       className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${
                         inMission
                           ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
@@ -1076,22 +1135,27 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={!saveText}
-                      onClick={handleDownloadSaveText}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40"
+                      disabled={inMission && !saveText}
+                      onClick={() => void handleDownloadSaveText()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-40"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      .txt保存
+                      ファイル保存（テキスト形式）
                     </button>
                   </div>
                 </div>
                 <textarea
                   readOnly
                   value={saveText}
-                  placeholder="「セーブテキストを作成」を押すと、ここに暗号化テキスト（TY1.…）が発行されます。"
+                  placeholder="「セーブテキストを作成」または「ファイル保存（テキスト形式）」を押すと、ここに暗号化テキスト（TY1.…）が表示されます。"
                   rows={3}
                   className="w-full rounded-md border border-slate-300 bg-slate-50 p-2.5 font-mono text-[11px] leading-relaxed text-slate-800 focus:outline-none"
                 />
+                {savedFileNote && (
+                  <div className="font-mono text-[11px] font-medium text-emerald-700">
+                    {savedFileNote}
+                  </div>
+                )}
               </div>
 
               <hr className="border-slate-200" />
@@ -1104,13 +1168,23 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                       セーブテキストを読み込んで再開
                     </h3>
                     <p className="text-xs text-slate-500">
-                      書き出したテキストを貼り付けるか .txt を選択すると、改ざん検証後に壁・通路・HP・座標・難易度を復元します。
+                      「ファイルから読み込み」で保存した .txt ファイルを選ぶか、テキストを貼り付けると改ざん検証後に再開できます。
                     </p>
                   </div>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                  <label
+                    className={`inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 ${
+                      importBusy ? 'pointer-events-none opacity-50' : 'cursor-pointer'
+                    }`}
+                  >
                     <Upload className="h-3.5 w-3.5" />
-                    .txt読込
-                    <input type="file" accept=".txt,text/plain" onChange={handleImportFile} className="hidden" />
+                    ファイルから読み込み
+                    <input
+                      type="file"
+                      accept=".txt,text/plain"
+                      disabled={importBusy}
+                      onChange={handleImportFile}
+                      className="hidden"
+                    />
                   </label>
                 </div>
                 <textarea
@@ -1121,7 +1195,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   className="w-full rounded-md border border-slate-300 bg-white p-2.5 font-mono text-[11px] leading-relaxed text-slate-900 focus:border-blue-500 focus:outline-none"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-600">{saveFeedback}</span>
+                  <span className="text-xs font-medium text-slate-600">
+                    {importFileNote || saveFeedback}
+                  </span>
                   <div className="flex flex-wrap items-center gap-2">
                     {isCreatorMode && (
                       <>

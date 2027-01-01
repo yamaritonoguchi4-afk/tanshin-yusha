@@ -86,7 +86,7 @@ export function hasActiveDriveToken(): boolean {
 export async function signInForGoogleDrive(): Promise<DriveUserSummary> {
   const provider = new GoogleAuthProvider();
   provider.addScope(DRIVE_SCOPE);
-  provider.setCustomParameters({ prompt: 'select_account' });
+  provider.setCustomParameters({ prompt: 'select_account consent' });
   try {
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -148,11 +148,39 @@ async function handleDriveResponse(res: Response, fallbackMsg: string): Promise<
   }
   if (!res.ok) {
     let detail = '';
+    let reason = '';
     try {
-      const json = (await res.json()) as { error?: { message?: string } };
+      const json = (await res.json()) as {
+        error?: { message?: string; errors?: Array<{ reason?: string }> };
+      };
       detail = json?.error?.message || '';
+      reason = json?.error?.errors?.[0]?.reason || '';
     } catch {
       detail = '';
+    }
+    const lowerDetail = detail.toLowerCase();
+    const isInsufficientScope =
+      res.status === 403 &&
+      (reason === 'insufficientPermissions' ||
+        lowerDetail.includes('insufficient authentication scopes') ||
+        lowerDetail.includes('insufficient permission') ||
+        lowerDetail.includes('scope'));
+    if (isInsufficientScope) {
+      cachedAccessToken = null;
+      throw new DriveAuthError(
+        'Googleドライブのアクセス権限が付与されていません。「Googleドライブに再接続」を押し、Googleの確認画面でGoogleドライブの権限にチェックを入れて許可してください。',
+        true
+      );
+    }
+    const isApiDisabled =
+      res.status === 403 &&
+      (reason === 'accessNotConfigured' ||
+        lowerDetail.includes('has not been used in project') ||
+        lowerDetail.includes('is disabled'));
+    if (isApiDisabled) {
+      throw new Error(
+        'GoogleドライブAPIが有効化されていません。プロジェクト設定をご確認ください。'
+      );
     }
     throw new Error(detail ? `${fallbackMsg} (${detail})` : `${fallbackMsg} (HTTP ${res.status})`);
   }

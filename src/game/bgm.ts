@@ -1,4 +1,13 @@
-import { getRegionForStage, getStagePhaseInfo } from './regions';
+import {
+  BGM_50_TRACKS,
+  BgmScaleKind,
+  BgmSlotKind,
+  BgmTrackDef,
+  getBgmTrackByStage,
+} from './bgmTracks';
+
+export { BGM_50_TRACKS };
+export type { BgmTrackDef, BgmSlotKind };
 
 export type BgmArrangement = 'concept' | 'defense' | 'approach' | 'assault' | 'boss';
 
@@ -10,184 +19,11 @@ export interface BgmArrangementMeta {
 }
 
 export const BGM_ARRANGEMENT_LIST: ReadonlyArray<BgmArrangementMeta> = [
-  {
-    id: 'concept',
-    label: 'コンセプト主題',
-    stageRange: '1〜2話',
-    detail: '静かで雰囲気のある原曲。各自治区の音階と旋律を穏やかに提示（約96〜108 BPM）',
-  },
-  {
-    id: 'defense',
-    label: '防衛戦（堅牢）',
-    stageRange: '3話',
-    detail: '腰を据えて守り抜く重厚な行進ビートと持続和音。コンセプト旋律を控えめに挿入（約116 BPM）',
-  },
-  {
-    id: 'approach',
-    label: '拠点接近（高揚）',
-    stageRange: '4〜5話',
-    detail: '明るく躍動する進行と駆け上がるアルペジオでワクワク感を前面に（約130 BPM）',
-  },
-  {
-    id: 'assault',
-    label: '強襲（アップテンポ）',
-    stageRange: '6〜9話',
-    detail: '疾走感ある高速ベースと力強いビートの白熱バトル曲（約146〜152 BPM）',
-  },
-  {
-    id: 'boss',
-    label: 'ボス戦（壮大）',
-    stageRange: '10話',
-    detail: '厚い和音パッド・重低音ティンパニ・オクターブ旋律・高音アルペジオの壮麗な決戦曲（約128 BPM）',
-  },
-];
-
-// Strictly consonant diatonic scales (zero tritones / zero minor-2nd clashes)
-const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11]; // I, II, III, IV, V, VI, VII
-const MINOR_SCALE = [0, 2, 3, 5, 7, 8, 10]; // i, II, III, iv, v, VI, VII
-
-function scaleMidi(rootMidi: number, isMajor: boolean, degree: number, octaveOffset = 0): number {
-  const scale = isMajor ? MAJOR_SCALE : MINOR_SCALE;
-  const wrapped = ((degree % 7) + 7) % 7;
-  const oct = Math.floor(degree / 7) + octaveOffset;
-  return rootMidi + oct * 12 + scale[wrapped];
-}
-
-// Pure major/minor triad degrees (never plays diminished vii° / ii°)
-function safeTriadDegrees(isMajor: boolean, chordDeg: number): [number, number, number] {
-  const d = ((chordDeg % 7) + 7) % 7;
-  if (isMajor && d === 6) return [4, 6, 8]; // avoid Bdim -> substitute V
-  if (!isMajor && d === 1) return [5, 7, 9]; // avoid ii° -> substitute VI
-  return [d, d + 2, d + 4];
-}
-
-function midiToHz(midi: number): number {
-  return 440 * Math.pow(2, (midi - 69) / 12);
-}
-
-interface DistrictTheme {
-  id: string;
-  regionLabel: string;
-  aiTitle: string;
-  mood: string;
-  baseMidi: number; // tonic MIDI (around C3..G3)
-  isMajor: boolean;
-  conceptBpm: number;
-  leadWave: OscillatorType;
-  motif: number[]; // 8-step signature motif (scale degrees, -1 = rest) — woven tastefully into each phase
-}
-
-const DISTRICT_THEMES: DistrictTheme[] = [
-  {
-    id: 'Core A',
-    regionLabel: '第1自治区：沖縄（友愛のAI）',
-    aiTitle: '友愛のAI',
-    mood: '温かく透明感のある穏やかな長調（C Major）',
-    baseMidi: 48, // C3
-    isMajor: true,
-    conceptBpm: 100,
-    leadWave: 'triangle',
-    motif: [0, 2, 4, -1, 4, 2, 1, 0],
-  },
-  {
-    id: 'Core B',
-    regionLabel: '第2自治区：九州（放置のAI）',
-    aiTitle: '放置のAI',
-    mood: '乾いた哀愁と芯のある短調（D Minor）',
-    baseMidi: 50, // D3
-    isMajor: false,
-    conceptBpm: 98,
-    leadWave: 'triangle',
-    motif: [0, -1, 2, 3, 4, -1, 2, 0],
-  },
-  {
-    id: 'Core C',
-    regionLabel: '第3自治区：中国（畜産・交配のAI）',
-    aiTitle: '畜産・交配のAI',
-    mood: '淡々と刻む重厚な短調（E Minor）',
-    baseMidi: 52, // E3
-    isMajor: false,
-    conceptBpm: 104,
-    leadWave: 'triangle',
-    motif: [0, 0, 2, 0, 4, 3, 2, -1],
-  },
-  {
-    id: 'Core D',
-    regionLabel: '第4自治区：四国（仮想夢眠のAI）',
-    aiTitle: '仮想夢眠のAI',
-    mood: '夢のように柔らかい浮遊感の長調（F Major）',
-    baseMidi: 53, // F3
-    isMajor: true,
-    conceptBpm: 92,
-    leadWave: 'sine',
-    motif: [0, -1, 2, 4, 5, -1, 4, 2],
-  },
-  {
-    id: 'Core E',
-    regionLabel: '第5自治区：近畿（完全管理・誘導幸福）',
-    aiTitle: '完全管理・誘導幸福',
-    mood: '華やかで整いすぎた明るい長調（G Major）',
-    baseMidi: 55, // G3
-    isMajor: true,
-    conceptBpm: 108,
-    leadWave: 'triangle',
-    motif: [0, 2, 4, 6, 4, -1, 2, 1],
-  },
-  {
-    id: 'Core F',
-    regionLabel: '第6自治区：中部（評価・序列化のAI）',
-    aiTitle: '評価・序列化のAI',
-    mood: '上昇感のある端正な緊張短調（A Minor）',
-    baseMidi: 45, // A2
-    isMajor: false,
-    conceptBpm: 106,
-    leadWave: 'triangle',
-    motif: [0, 2, 4, 5, 4, 2, 4, -1],
-  },
-  {
-    id: 'Core G',
-    regionLabel: '第7自治区：東北（役割固定・忘却のAI）',
-    aiTitle: '役割固定・忘却のAI',
-    mood: '冷たく静謐な鐘のような短調（B Minor）',
-    baseMidi: 47, // B2
-    isMajor: false,
-    conceptBpm: 90,
-    leadWave: 'sine',
-    motif: [4, -1, 2, 0, -1, 3, 2, 0],
-  },
-  {
-    id: 'Core H',
-    regionLabel: '第8自治区：北海道（予測・事前断罪のAI）',
-    aiTitle: '予測・事前断罪のAI',
-    mood: '澄み渡る冷徹な広さの短調（C Minor）',
-    baseMidi: 48, // C3
-    isMajor: false,
-    conceptBpm: 102,
-    leadWave: 'triangle',
-    motif: [0, -1, 4, 3, 2, -1, 4, 0],
-  },
-  {
-    id: 'Core I',
-    regionLabel: '第9自治区：関東（意志集約・首都外殻）',
-    aiTitle: '意志集約・首都外殻',
-    mood: '都市の鼓動と重厚な緊迫の短調（F Minor）',
-    baseMidi: 41, // F2
-    isMajor: false,
-    conceptBpm: 108,
-    leadWave: 'triangle',
-    motif: [0, 2, 4, 2, 5, 4, 2, 0],
-  },
-  {
-    id: 'Core J',
-    regionLabel: '第10自治区：東京（幸福の揺籃）',
-    aiTitle: '幸福の揺籃',
-    mood: '澄み切って荘麗な祈りの長調（D Major）',
-    baseMidi: 50, // D3
-    isMajor: true,
-    conceptBpm: 102,
-    leadWave: 'triangle',
-    motif: [0, -1, 4, 5, 6, 4, 2, 0],
-  },
+  { id: 'concept', label: '潜入・コンセプト', stageRange: '1〜2話', detail: '各自治区の独立コンセプト楽曲（10曲）' },
+  { id: 'defense', label: '防衛戦', stageRange: '3話', detail: '各自治区の独立防衛楽曲（10曲）' },
+  { id: 'approach', label: '拠点接近（高揚）', stageRange: '4〜5話', detail: '各自治区の独立・高揚アプローチ楽曲（10曲）' },
+  { id: 'assault', label: '強襲（アップテンポ）', stageRange: '6〜9話', detail: '各自治区の独立強襲楽曲（10曲）' },
+  { id: 'boss', label: 'ボス決戦（壮大）', stageRange: '10話', detail: '各自治区の独立ボス決戦楽曲（10曲）' },
 ];
 
 export const BGM_TRACK_LIST: ReadonlyArray<{
@@ -199,60 +35,91 @@ export const BGM_TRACK_LIST: ReadonlyArray<{
   bpm: number;
   leadWave: OscillatorType;
   subWave: OscillatorType;
-}> = DISTRICT_THEMES.map((t, index) => ({
-  index,
-  id: t.id,
-  label: t.regionLabel,
-  aiTitle: t.aiTitle,
-  mood: t.mood,
-  bpm: t.conceptBpm,
-  leadWave: t.leadWave,
-  subWave: 'sine',
-}));
+}> = Array.from({ length: 10 }, (_, idx) => {
+  const first = BGM_50_TRACKS[idx * 5];
+  return {
+    index: idx,
+    id: `第${idx + 1}自治区`,
+    label: first.districtName,
+    aiTitle: first.title,
+    mood: first.mood,
+    bpm: first.bpm,
+    leadWave: first.leadWave,
+    subWave: first.padWave,
+  };
+});
 
-function getArrangementLabel(arr: BgmArrangement, isFinalBoss = false): string {
-  if (isFinalBoss) return '最終ボス・壮大';
-  switch (arr) {
-    case 'concept':
-      return 'コンセプト主題';
-    case 'defense':
-      return '防衛戦';
-    case 'approach':
-      return '拠点接近・高揚';
-    case 'assault':
-      return '強襲・アップテンポ';
-    case 'boss':
-      return 'ボス戦・壮大';
-  }
+// Strictly consonant diatonic & modal scales (zero tritone/minor-2nd clashes)
+const SCALES: Record<BgmScaleKind, number[]> = {
+  major: [0, 2, 4, 5, 7, 9, 11],
+  minor: [0, 2, 3, 5, 7, 8, 10],
+  dorian: [0, 2, 3, 5, 7, 9, 10],
+  ryukyu: [0, 4, 5, 7, 11, 12, 16], // Lush warm Okinawan/Ryukyu tones (0-4-5-7-11)
+  pent_maj: [0, 2, 4, 7, 9, 12, 14],
+  pent_min: [0, 3, 5, 7, 10, 12, 15],
+};
+
+// Always map chord progression degrees strictly onto standard major/minor so harmony is rock-solid
+const CHORD_MAJOR = [0, 2, 4, 5, 7, 9, 11];
+const CHORD_MINOR = [0, 2, 3, 5, 7, 8, 10];
+
+function chordMidi(rootMidi: number, isMajor: boolean, degree: number, octOffset = 0): number {
+  const s = isMajor ? CHORD_MAJOR : CHORD_MINOR;
+  const wrapped = ((degree % 7) + 7) % 7;
+  const oct = Math.floor(degree / 7) + octOffset;
+  return rootMidi + oct * 12 + s[wrapped];
+}
+
+function safeTriad(isMajor: boolean, deg: number): [number, number, number] {
+  const d = ((deg % 7) + 7) % 7;
+  if (isMajor && d === 6) return [4, 6, 8]; // avoid dim chord
+  if (!isMajor && d === 1) return [5, 7, 9]; // avoid dim chord
+  return [d, d + 2, d + 4];
+}
+
+function melodyMidi(track: BgmTrackDef, degree: number, octOffset = 0): number {
+  const s = SCALES[track.scale];
+  const wrapped = ((degree % 7) + 7) % 7;
+  const oct = Math.floor(degree / 7) + octOffset;
+  return track.rootMidi + oct * 12 + s[wrapped];
+}
+
+function midiToHz(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
 class ProceduralBGM {
   private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
-  private makeupGain: GainNode | null = null;
+  private dryGain: GainNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private reverbSendGain: GainNode | null = null;
   private warmthFilter: BiquadFilterNode | null = null;
   private drumGain: GainNode | null = null;
   private drumFilter: BiquadFilterNode | null = null;
-  private timer: number | null = null;
-  private step = 0; // 0..63 (4 full musical bars!)
-  private activeVoices = 0;
-  private readonly MAX_VOICES = 18;
+  private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private makeupGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
 
-  private theme: DistrictTheme = DISTRICT_THEMES[0];
-  private arrangement: BgmArrangement = 'concept';
-  private isFinalBoss = false;
-  private isLateAssault = false;
-  private bpm = 100;
-  private volume = 0.6;
+  // Lookahead scheduler state (hardware AudioContext clock = ZERO jitter!)
+  private timer: number | null = null;
+  private nextStepTime = 0;
+  private currentStep = 0; // 0..31 (4 bars × 8 eighth-notes per bar)
+  private activeVoices = 0;
+  private readonly MAX_VOICES = 32;
+  private readonly LOOKAHEAD_SEC = 0.16;
+  private readonly POLL_MS = 35;
+
+  private track: BgmTrackDef = BGM_50_TRACKS[0];
+  private tempoScale = 1.0;
+  private volume = 0.7;
   private muted = false;
   private enabled = true;
   private underground = false;
   private userDrumLevel = 0.85;
   private pausedByVisibility = false;
   private playing = false;
-  private currentLabel = 'Core A（コンセプト主題）';
-  private noiseBuffer: AudioBuffer | null = null;
+  private currentLabel = BGM_50_TRACKS[0].title;
 
   constructor() {
     if (typeof document !== 'undefined') {
@@ -270,6 +137,25 @@ class ProceduralBGM {
     }
   }
 
+  private buildReverbImpulse(ctx: AudioContext, durationSec = 1.45, decay = 2.6): AudioBuffer {
+    const rate = ctx.sampleRate;
+    const len = Math.floor(rate * durationSec);
+    const impulse = ctx.createBuffer(2, len, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        const env = Math.pow(1 - t, decay);
+        const white = (Math.random() * 2 - 1) * env;
+        // Soft low-pass smoothing on the impulse prevents metallic hiss
+        lp = lp * 0.72 + white * 0.28;
+        data[i] = lp;
+      }
+    }
+    return impulse;
+  }
+
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
@@ -279,47 +165,60 @@ class ProceduralBGM {
       if (!AC) return null;
       this.ctx = new AC();
 
-      // Gentle master warmth filter prevents harsh digital edges while keeping melodies clear
+      this.dryGain = this.ctx.createGain();
+      this.dryGain.gain.value = 0.92;
+
+      this.reverbNode = this.ctx.createConvolver();
+      this.reverbNode.buffer = this.buildReverbImpulse(this.ctx, 1.5, 2.7);
+
+      this.reverbSendGain = this.ctx.createGain();
+      this.reverbSendGain.gain.value = this.track.reverbSend;
+
       this.warmthFilter = this.ctx.createBiquadFilter();
       this.warmthFilter.type = 'lowpass';
       this.warmthFilter.frequency.value = this.targetFilterHz();
-      this.warmthFilter.Q.value = 0.65;
+      this.warmthFilter.Q.value = 0.6;
 
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.effectiveMasterGain();
-
-      // Gentle DynamicsCompressor + makeup gain gives loud, rich, clip-free presence
-      this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -16;
-      this.compressor.knee.value = 18;
-      this.compressor.ratio.value = 3.5;
-      this.compressor.attack.value = 0.008;
-      this.compressor.release.value = 0.14;
-
-      this.makeupGain = this.ctx.createGain();
-      this.makeupGain.gain.value = 1.65;
-
-      // Dedicated filtered drum bus so percussion sounds crisp and warm, never harsh static
       this.drumFilter = this.ctx.createBiquadFilter();
       this.drumFilter.type = 'lowpass';
-      this.drumFilter.frequency.value = 4200;
+      this.drumFilter.frequency.value = 4000;
       this.drumFilter.Q.value = 0.6;
 
       this.drumGain = this.ctx.createGain();
       this.drumGain.gain.value = this.effectiveDrumGain();
 
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.effectiveMasterGain();
+
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = -16;
+      this.compressor.knee.value = 20;
+      this.compressor.ratio.value = 3.5;
+      this.compressor.attack.value = 0.01;
+      this.compressor.release.value = 0.16;
+
+      this.makeupGain = this.ctx.createGain();
+      this.makeupGain.gain.value = 1.65;
+
+      // Signal routing:
+      // Melodic bus -> dry + warm reverb send -> warmthFilter -> master -> compressor -> makeup -> destination
+      this.dryGain.connect(this.warmthFilter);
+      this.reverbSendGain.connect(this.reverbNode);
+      this.reverbNode.connect(this.warmthFilter);
+
       this.drumGain.connect(this.drumFilter);
       this.drumFilter.connect(this.warmthFilter);
+
       this.warmthFilter.connect(this.masterGain);
       this.masterGain.connect(this.compressor);
       this.compressor.connect(this.makeupGain);
       this.makeupGain.connect(this.ctx.destination);
 
-      const len = Math.floor(this.ctx.sampleRate * 0.14);
-      this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const data = this.noiseBuffer.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        data[i] = Math.random() * 2 - 1;
+      const nLen = Math.floor(this.ctx.sampleRate * 0.14);
+      this.noiseBuffer = this.ctx.createBuffer(1, nLen, this.ctx.sampleRate);
+      const nd = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < nLen; i++) {
+        nd[i] = Math.random() * 2 - 1;
       }
     }
     if (this.ctx.state === 'suspended') {
@@ -330,53 +229,18 @@ class ProceduralBGM {
 
   private targetFilterHz(): number {
     if (this.underground) return 750;
-    switch (this.arrangement) {
-      case 'concept':
-        return 3200;
-      case 'defense':
-        return 2900;
-      case 'approach':
-        return 4400;
-      case 'assault':
-        return 4200;
-      case 'boss':
-        return 4000;
-    }
+    return this.track.filterHz;
   }
 
   private effectiveMasterGain(): number {
     if (!this.enabled || this.muted) return 0;
-    return Math.max(0, Math.min(1, this.volume)) * 1.4;
+    return Math.max(0, Math.min(1, this.volume)) * 1.35;
   }
 
   private effectiveDrumGain(): number {
-    const phaseMul =
-      this.arrangement === 'concept'
-        ? 0.45
-        : this.arrangement === 'defense'
-        ? 0.95
-        : this.arrangement === 'approach'
-        ? 0.85
-        : this.arrangement === 'assault'
-        ? 1.05
-        : 1.1;
     const ugMul = this.underground ? 0.35 : 1.0;
-    return phaseMul * ugMul * this.userDrumLevel;
-  }
-
-  private computeBpm(): number {
-    switch (this.arrangement) {
-      case 'concept':
-        return this.theme.conceptBpm; // ~90-108 BPM calm
-      case 'defense':
-        return 116; // grounded marching resolve
-      case 'approach':
-        return 130; // bright adventurous lift
-      case 'assault':
-        return this.isLateAssault ? 152 : 144; // exhilarating high tempo!
-      case 'boss':
-        return this.isFinalBoss ? 132 : 126; // massive stately epic weight
-    }
+    const tempoMul = this.tempoScale < 0.95 ? 0.85 : 1.0;
+    return ugMul * tempoMul * this.userDrumLevel;
   }
 
   public unlock(): void {
@@ -429,87 +293,75 @@ class ProceduralBGM {
     return this.currentLabel;
   }
 
+  public getCurrentTrackId(): string {
+    return this.track.id;
+  }
+
   public isPlaying(): boolean {
     return this.playing;
   }
 
-  private applyState(
-    theme: DistrictTheme,
-    arrangement: BgmArrangement,
-    isFinalBoss = false,
-    isLateAssault = false
-  ): void {
-    this.theme = theme;
-    this.arrangement = arrangement;
-    this.isFinalBoss = isFinalBoss;
-    this.isLateAssault = isLateAssault;
-    this.bpm = this.computeBpm();
-    this.currentLabel = `${theme.id}（${getArrangementLabel(arrangement, isFinalBoss)}）`;
-    if (this.warmthFilter && this.ctx) {
-      this.warmthFilter.frequency.setTargetAtTime(this.targetFilterHz(), this.ctx.currentTime, 0.12);
-    }
-    if (this.drumGain && this.ctx) {
-      this.drumGain.gain.setTargetAtTime(this.effectiveDrumGain(), this.ctx.currentTime, 0.1);
+  private activateTrack(track: BgmTrackDef, tempoScale: number, label: string): void {
+    this.track = track;
+    this.tempoScale = tempoScale;
+    this.currentLabel = label;
+    this.currentStep = 0;
+    this.playing = true;
+    const ctx = this.ensureContext();
+    if (ctx) {
+      if (this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(this.effectiveMasterGain(), ctx.currentTime, 0.04);
+      }
+      if (this.warmthFilter) {
+        this.warmthFilter.frequency.setTargetAtTime(this.targetFilterHz(), ctx.currentTime, 0.08);
+      }
+      if (this.reverbSendGain) {
+        this.reverbSendGain.gain.setTargetAtTime(track.reverbSend, ctx.currentTime, 0.08);
+      }
+      if (this.drumGain) {
+        this.drumGain.gain.setTargetAtTime(this.effectiveDrumGain(), ctx.currentTime, 0.08);
+      }
+      if (this.enabled && !this.muted && !this.pausedByVisibility) {
+        this.startScheduler();
+      }
     }
   }
 
+  public previewTrackById(trackId: string, underground = false, tempoScale = 1.0): void {
+    const found = BGM_50_TRACKS.find((t) => t.id === trackId) || BGM_50_TRACKS[0];
+    this.underground = underground;
+    this.enabled = true;
+    this.muted = false;
+    this.activateTrack(found, tempoScale, `${found.title}（${found.roleLabel}）`);
+  }
+
+  // Backward-compatible preview helper (used by BaseHubModal)
   public previewTrack(
-    trackIndex: number,
+    districtIndex: number,
     underground = false,
     arrangement: BgmArrangement = 'concept'
   ): void {
-    const safeIdx = Math.max(0, Math.min(DISTRICT_THEMES.length - 1, trackIndex));
-    const theme = DISTRICT_THEMES[safeIdx];
+    const safeDist = Math.max(0, Math.min(9, districtIndex));
+    const slot =
+      arrangement === 'defense'
+        ? 2
+        : arrangement === 'approach'
+        ? 3
+        : arrangement === 'assault'
+        ? 4
+        : arrangement === 'boss'
+        ? 5
+        : 1;
+    const track = BGM_50_TRACKS[safeDist * 5 + (slot - 1)] || BGM_50_TRACKS[0];
     this.underground = underground;
-    this.applyState(theme, arrangement, safeIdx === 9 && arrangement === 'boss', false);
-    this.step = 0;
-    this.playing = true;
     this.enabled = true;
     this.muted = false;
-    const ctx = this.ensureContext();
-    if (this.masterGain && ctx) {
-      this.masterGain.gain.setTargetAtTime(this.effectiveMasterGain(), ctx.currentTime, 0.03);
-    }
-    if (this.warmthFilter && ctx) {
-      this.warmthFilter.frequency.setTargetAtTime(this.targetFilterHz(), ctx.currentTime, 0.06);
-    }
-    if (this.drumGain && ctx) {
-      this.drumGain.gain.setTargetAtTime(this.effectiveDrumGain(), ctx.currentTime, 0.06);
-    }
-    if (ctx && !this.pausedByVisibility) {
-      this.startScheduler();
-    }
+    this.activateTrack(track, 1.0, `${track.title}（${track.roleLabel}）`);
   }
 
   public playStage(stageId: number): void {
-    const region = getRegionForStage(stageId);
-    const phase = getStagePhaseInfo(stageId);
-    const ep = phase.episodeInRegion;
-    const theme = DISTRICT_THEMES[region.bgmCoreIndex] || DISTRICT_THEMES[0];
-
-    let arrangement: BgmArrangement = 'concept';
-    if (ep === 10) arrangement = 'boss';
-    else if (ep >= 6) arrangement = 'assault';
-    else if (ep >= 4) arrangement = 'approach';
-    else if (ep === 3) arrangement = 'defense';
-    else arrangement = 'concept';
-
-    this.applyState(theme, arrangement, stageId === 100, ep >= 8 && ep <= 9);
-    this.step = 0;
-    this.playing = true;
-    const ctx = this.ensureContext();
-    if (this.masterGain && ctx) {
-      this.masterGain.gain.setTargetAtTime(this.effectiveMasterGain(), ctx.currentTime, 0.03);
-    }
-    if (this.warmthFilter && ctx) {
-      this.warmthFilter.frequency.setTargetAtTime(this.targetFilterHz(), ctx.currentTime, 0.08);
-    }
-    if (this.drumGain && ctx) {
-      this.drumGain.gain.setTargetAtTime(this.effectiveDrumGain(), ctx.currentTime, 0.08);
-    }
-    if (ctx && this.enabled && !this.muted && !this.pausedByVisibility) {
-      this.startScheduler();
-    }
+    const { track, tempoScale, variantNote } = getBgmTrackByStage(stageId);
+    this.activateTrack(track, tempoScale, `${track.title}（${variantNote}）`);
   }
 
   public stop(): void {
@@ -526,64 +378,128 @@ class ProceduralBGM {
 
   private startScheduler(): void {
     this.stopScheduler();
-    const stepMs = Math.max(76, Math.round((60 / this.bpm / 4) * 1000));
-    this.tick();
-    this.timer = window.setInterval(() => this.tick(), stepMs);
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.nextStepTime = ctx.currentTime + 0.04;
+    this.pumpSchedule();
+    this.timer = window.setInterval(() => this.pumpSchedule(), this.POLL_MS);
   }
 
-  private playVoice(
+  private eighthDurationSec(): number {
+    const bpm = Math.max(68, this.track.bpm * this.tempoScale);
+    return 60 / bpm / 2; // 8 eighth-notes per 4/4 bar
+  }
+
+  private pumpSchedule(): void {
+    if (!this.playing || !this.enabled || this.muted || this.pausedByVisibility || !this.ctx) return;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+      return;
+    }
+    if (this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    // Recover cleanly if tab resumed after pause
+    if (this.nextStepTime < now - 0.15) {
+      this.nextStepTime = now + 0.04;
+    }
+
+    const stepDur = this.eighthDurationSec();
+    while (this.nextStepTime < now + this.LOOKAHEAD_SEC) {
+      this.scheduleStep(this.currentStep, this.nextStepTime, stepDur);
+      this.nextStepTime += stepDur;
+      this.currentStep = (this.currentStep + 1) % 32; // 4 bars × 8 eighth-notes
+    }
+  }
+
+  private scheduleNote(
+    when: number,
     midi: number,
     wave: OscillatorType,
     dur: number,
     gainPeak: number,
-    attack = 0.02,
-    toDrums = false,
-    pitchDropTo?: number
+    attack = 0.025,
+    release = 0.16,
+    detuneCents = 0,
+    sendReverb = true
   ): void {
-    if (!this.ctx || !this.warmthFilter || !this.drumGain) return;
+    if (!this.ctx || !this.dryGain || !this.reverbSendGain) return;
     if (this.activeVoices >= this.MAX_VOICES) return;
-    const now = this.ctx.currentTime;
+
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = wave;
-    const startHz = midiToHz(midi);
-    osc.frequency.setValueAtTime(startHz, now);
-    if (pitchDropTo !== undefined) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(36, pitchDropTo), now + Math.min(dur, 0.18));
+    osc.frequency.setValueAtTime(midiToHz(midi), when);
+    if (detuneCents !== 0) {
+      osc.detune.setValueAtTime(detuneCents, when);
     }
 
-    const safePeak = Math.max(0.002, Math.min(0.65, gainPeak * 1.45));
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(safePeak, now + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    const safeAtk = Math.min(attack, dur * 0.35);
+    const totalDur = Math.max(0.06, dur + release);
+    const peak = Math.max(0.002, Math.min(0.45, gainPeak));
+
+    // Smooth ADSR envelope: zero clicks, zero abrupt chop-offs!
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.linearRampToValueAtTime(peak, when + safeAtk);
+    g.gain.setValueAtTime(peak * 0.88, when + Math.max(safeAtk, dur * 0.72));
+    g.gain.exponentialRampToValueAtTime(0.0001, when + totalDur);
 
     osc.connect(g);
-    g.connect(toDrums ? this.drumGain : this.warmthFilter);
+    g.connect(this.dryGain);
+    if (sendReverb) {
+      g.connect(this.reverbSendGain);
+    }
+
     this.activeVoices++;
     osc.onended = () => {
       this.activeVoices = Math.max(0, this.activeVoices - 1);
       osc.disconnect();
       g.disconnect();
     };
-    osc.start(now);
-    osc.stop(now + dur + 0.04);
+    osc.start(when);
+    osc.stop(when + totalDur + 0.03);
   }
 
-  private playSoftPerc(dur: number, gainPeak: number, centerHz = 2200, q = 0.9): void {
+  private scheduleKick(when: number, startHz: number, endHz: number, dur: number, peak: number): void {
+    if (!this.ctx || !this.drumGain) return;
+    if (this.activeVoices >= this.MAX_VOICES) return;
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(startHz, when);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(34, endHz), when + dur * 0.85);
+    g.gain.setValueAtTime(0.001, when);
+    g.gain.linearRampToValueAtTime(Math.min(0.65, peak), when + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+
+    osc.connect(g);
+    g.connect(this.drumGain);
+    this.activeVoices++;
+    osc.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      osc.disconnect();
+      g.disconnect();
+    };
+    osc.start(when);
+    osc.stop(when + dur + 0.03);
+  }
+
+  private schedulePerc(when: number, dur: number, peak: number, centerHz = 2100, q = 0.85): void {
     if (!this.ctx || !this.noiseBuffer || !this.drumGain) return;
     if (this.activeVoices >= this.MAX_VOICES) return;
-    const now = this.ctx.currentTime;
+
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = centerHz;
-    bp.Q.value = q;
+    bp.frequency.setValueAtTime(centerHz, when);
+    bp.Q.setValueAtTime(q, when);
 
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(Math.min(0.5, gainPeak * 1.35), now);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    g.gain.setValueAtTime(Math.min(0.42, peak), when);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
 
     src.connect(bp);
     bp.connect(g);
@@ -595,354 +511,233 @@ class ProceduralBGM {
       bp.disconnect();
       g.disconnect();
     };
-    src.start(now);
-    src.stop(now + dur + 0.02);
+    src.start(when);
+    src.stop(when + dur + 0.02);
   }
 
-  private playDrumKick(startHz: number, endHz: number, dur: number, peak: number): void {
-    if (!this.ctx || !this.drumGain) return;
-    if (this.activeVoices >= this.MAX_VOICES) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(startHz, now);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(32, endHz), now + dur * 0.8);
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(Math.min(0.7, peak * 1.45), now + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    osc.connect(g);
-    g.connect(this.drumGain);
-    this.activeVoices++;
-    osc.onended = () => {
-      this.activeVoices = Math.max(0, this.activeVoices - 1);
-      osc.disconnect();
-      g.disconnect();
-    };
-    osc.start(now);
-    osc.stop(now + dur + 0.03);
-  }
-
-  private playPadTriad(triad: [number, number, number], barDur: number, gainPeak: number, attack = 0.12, octaveUp = 1, includeHighOct = false): void {
-    const { baseMidi, isMajor } = this.theme;
-    for (let i = 0; i < 3; i++) {
-      const m = scaleMidi(baseMidi, isMajor, triad[i], octaveUp);
-      this.playVoice(m, i === 0 ? 'triangle' : 'sine', barDur, gainPeak, attack);
-    }
-    if (includeHighOct) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], octaveUp + 1), 'sine', barDur, gainPeak * 0.85, attack * 1.4);
-    }
-  }
-
-  private tick(): void {
-    if (!this.playing || !this.enabled || this.muted || this.pausedByVisibility || !this.ctx) return;
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
-      return;
-    }
-    if (this.ctx.state !== 'running') return;
-
-    const totalStep = this.step % 64; // 4 full bars!
-    const bar = Math.floor(totalStep / 16); // 0..3
-    const s = totalStep % 16; // 0..15 within bar
-    const stepSec = Math.max(0.072, 60 / this.bpm / 4);
-
-    switch (this.arrangement) {
-      case 'concept':
-        this.tickConcept(bar, s, stepSec);
-        break;
-      case 'defense':
-        this.tickDefense(bar, s, stepSec);
-        break;
-      case 'approach':
-        this.tickApproach(bar, s, stepSec);
-        break;
-      case 'assault':
-        this.tickAssault(bar, s, stepSec);
-        break;
-      case 'boss':
-        this.tickBoss(bar, s, stepSec);
-        break;
-    }
-
-    this.step++;
-  }
-
-  // 1〜2話: 穏やかで雰囲気のあるコンセプト主題（原曲）
-  private tickConcept(bar: number, s: number, stepSec: number): void {
-    const { baseMidi, isMajor, leadWave, motif } = this.theme;
-    const prog = isMajor ? [0, 5, 3, 4] : [0, 5, 2, 4];
-    const triad = safeTriadDegrees(isMajor, prog[bar]);
-
-    if (s === 0) {
-      this.playPadTriad(triad, stepSec * 15.2, 0.068, 0.24, 1);
-      // Warm deep root bass note breathing gently
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], 0), 'sine', stepSec * 12, 0.22, 0.08);
-    }
-
-    // Softly pulse the 5th in the middle of the bar
-    if (s === 8) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[2], 0), 'sine', stepSec * 6.5, 0.14, 0.06);
-    }
-
-    // District signature motif sung clearly across bars 0/2, gentle answering phrase on bars 1/3
-    if (s % 2 === 0) {
-      const mIdx = s / 2;
-      if (bar === 0 || bar === 2) {
-        const deg = motif[mIdx];
-        if (deg >= 0) {
-          this.playVoice(scaleMidi(baseMidi, isMajor, deg, 2), leadWave, stepSec * 2.8, 0.18, 0.025);
-        }
+  // Count how many consecutive H (-2) hold slots follow the current step (even across bar boundaries!)
+  private measureLegatoSteps(stepIdx: number): number {
+    let count = 1;
+    for (let k = 1; k < 16; k++) {
+      const next = (stepIdx + k) % 32;
+      const nb = Math.floor(next / 8);
+      const ns = next % 8;
+      if (this.track.melody[nb][ns] === -2) {
+        count++;
       } else {
-        // Gentle diatonic answer following the active chord tones
-        const ans = [triad[2], -1, triad[1], triad[0], triad[1], -1, triad[2], -1][mIdx];
-        if (ans >= 0) {
-          this.playVoice(scaleMidi(baseMidi, isMajor, ans, 2), 'sine', stepSec * 2.6, 0.14, 0.03);
+        break;
+      }
+    }
+    return count;
+  }
+
+  private scheduleStep(stepIdx: number, when: number, eighthSec: number): void {
+    const t = this.track;
+    const bar = Math.floor(stepIdx / 8); // 0..3
+    const s = stepIdx % 8; // 0..7 (eighth-notes)
+    const barSec = eighthSec * 8;
+    const triad = safeTriad(t.isMajor, t.chords[bar]);
+
+    // 1) Seamless overlapping chord pad (zero gap between bars!)
+    if (s === 0) {
+      const padAttack = t.style === 'dream' || t.style === 'bell' || t.style === 'hymn' ? 0.32 : 0.16;
+      const padRelease = 0.58; // Overlaps smoothly into the next bar's pad!
+      for (let i = 0; i < 3; i++) {
+        const m = chordMidi(t.rootMidi, t.isMajor, triad[i], 1);
+        this.scheduleNote(when, m, t.padWave, barSec * 0.96, t.padGain, padAttack, padRelease, i === 1 ? 3 : -3, true);
+      }
+      if (t.hasChoir) {
+        const top = chordMidi(t.rootMidi, t.isMajor, triad[0], 2);
+        this.scheduleNote(when, top, 'sine', barSec * 0.98, t.padGain * 0.65, 0.38, 0.72, 4, true);
+        if (t.slotKind === 'boss') {
+          const fifth = chordMidi(t.rootMidi, t.isMajor, triad[2], 2);
+          this.scheduleNote(when, fifth, 'sine', barSec * 0.98, t.padGain * 0.5, 0.44, 0.76, -4, true);
         }
       }
     }
 
-    // Minimal gentle pulse percussion
-    if (s === 0) this.playDrumKick(92, 48, 0.16, 0.22);
-    if (s === 8) this.playSoftPerc(0.05, 0.06, 1500, 1.2);
-  }
-
-  // 3話: 防衛戦 — 堅牢で覚悟のある行進ビート＆持続和音（コンセプト旋律は添える程度）
-  private tickDefense(bar: number, s: number, stepSec: number): void {
-    const { baseMidi, isMajor, motif } = this.theme;
-    // Grounded siege progression anchoring solidly on tonic
-    const prog = isMajor ? [0, 0, 3, 4] : [0, 2, 3, 4];
-    const triad = safeTriadDegrees(isMajor, prog[bar]);
-
-    // Heavy sustained fortress low-brass chord
-    if (s === 0) {
-      this.playPadTriad(triad, stepSec * 14.5, 0.088, 0.09, 1);
-      // Firm octave tonic/root anchor
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], -1), 'sine', stepSec * 7.5, 0.24, 0.03);
-    }
-
-    // Steady rhythmic fortress bass pulse (unmistakably grounded & tense)
-    if (s % 4 === 0) {
-      const bassDeg = s === 8 ? triad[2] - 7 : triad[0];
-      this.playVoice(scaleMidi(baseMidi, isMajor, bassDeg, 0), 'triangle', stepSec * 3.1, 0.23, 0.014);
-    } else if (s % 2 === 0) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], 0), 'sine', stepSec * 1.3, 0.12, 0.01);
-    }
-
-    // Defensive staccato mid-chord pulse on beats 2 & 4
-    if (s === 4 || s === 12) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], 1), 'triangle', stepSec * 1.5, 0.09, 0.012);
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[2], 1), 'triangle', stepSec * 1.5, 0.08, 0.012);
-    }
-
-    // Heroic resolute defense melody (bars 0 & 2), subtly echoing district motif on bar 3
-    if (bar === 0 || bar === 2) {
-      const defLine = [triad[0], -1, triad[0], -1, triad[2], -1, triad[1], -1, triad[2], -1, triad[0], -1, triad[1], -1, triad[0], -1];
-      const deg = defLine[s];
-      if (deg !== -1) {
-        this.playVoice(scaleMidi(baseMidi, isMajor, deg, 2), 'triangle', stepSec * 2.2, 0.19, 0.018);
-      }
-    } else if (bar === 1) {
-      const holdLine = [triad[2], -1, -1, -1, triad[1], -1, triad[2], -1, triad[0] + 7, -1, -1, -1, triad[2], -1, -1, -1];
-      const deg = holdLine[s];
-      if (deg !== -1) {
-        this.playVoice(scaleMidi(baseMidi, isMajor, deg, 2), 'triangle', stepSec * 3.2, 0.2, 0.02);
-      }
-    } else if (s % 2 === 0) {
-      // Subtle hint of district motif folded cleanly inside bar 3
-      const deg = motif[s / 2];
-      if (deg >= 0) {
-        this.playVoice(scaleMidi(baseMidi, isMajor, deg, 2), 'sine', stepSec * 2.0, 0.16, 0.02);
-      }
-    }
-
-    // Unmistakable marching siege drums (strong 1-2-3-4 gravity!)
-    if (s === 0 || s === 8) {
-      this.playDrumKick(104, 46, 0.2, 0.38);
-    } else if (s === 10) {
-      this.playDrumKick(96, 48, 0.14, 0.26);
-    }
-    if (s === 4 || s === 12) {
-      this.playSoftPerc(0.11, 0.22, 1650, 0.85);
-      this.playDrumKick(150, 88, 0.09, 0.18); // low snare body
-    }
-    if (s % 2 === 1) {
-      this.playSoftPerc(0.032, 0.06, 2600, 1.4);
-    }
-  }
-
-  // 4〜5話: 拠点接近 — 明るくワクワクする高揚感のある冒険アレンジ
-  private tickApproach(bar: number, s: number, stepSec: number): void {
-    const { baseMidi, isMajor } = this.theme;
-    // Always uplift to a heroic, optimistic progression!
-    const useMajorScale = true;
-    const tonicMidi = isMajor ? baseMidi : baseMidi + 3; // relative major lift for minor districts!
-    const prog = [0, 4, 5, 3]; // Classic uplifting I - V - vi - IV!
-    const triad = safeTriadDegrees(useMajorScale, prog[bar]);
-
-    // Sparkling buoyant 8th-note adventure arpeggio
-    if (s % 2 === 0) {
-      const arpSeq = [triad[0], triad[1], triad[2], triad[0] + 7, triad[2], triad[1], triad[2], triad[0] + 7];
-      const deg = arpSeq[s / 2];
-      this.playVoice(scaleMidi(tonicMidi, true, deg, 1), 'triangle', stepSec * 1.6, 0.11, 0.01);
-    }
-
-    // Bouncy upbeat bassline (galloping forward energy!)
-    if (s === 0 || s === 6 || s === 8 || s === 14) {
-      const bDeg = s === 6 || s === 14 ? triad[2] - 7 : triad[0];
-      this.playVoice(scaleMidi(tonicMidi, true, bDeg, 0), 'triangle', stepSec * 2.0, 0.22, 0.012);
-    }
-
-    // Exciting soaring melody (district motif quoted briefly on bar 2!)
-    const melodyBars: number[][] = [
-      [0, -1, 2, -1, 4, -1, 4, 5, 4, -1, 2, -1, 1, -1, -1, -1],
-      [4, -1, 5, -1, 7, -1, 5, -1, 4, -1, 2, -1, 4, -1, -1, -1],
-      [
-        this.theme.motif[0], -1, this.theme.motif[1], -1,
-        this.theme.motif[2], -1, this.theme.motif[3], -1,
-        this.theme.motif[4], -1, this.theme.motif[5], -1,
-        this.theme.motif[6], -1, this.theme.motif[7], -1,
-      ],
-      [5, -1, 4, -1, 2, -1, 4, -1, 7, -1, -1, -1, 4, -1, -1, -1],
-    ];
-    const mDeg = melodyBars[bar][s];
+    // 2) Legato melody (holds across H slots + smooth release overlap!)
+    const mDeg = t.melody[bar][s];
     if (mDeg >= 0) {
-      this.playVoice(scaleMidi(tonicMidi, true, mDeg, 2), 'triangle', stepSec * 2.1, 0.2, 0.014);
-      if (bar === 3 && s === 8) {
-        // Uplifting octave sparkle peak
-        this.playVoice(scaleMidi(tonicMidi, true, mDeg, 3), 'sine', stepSec * 3.2, 0.12, 0.02);
+      const holdSteps = this.measureLegatoSteps(stepIdx);
+      const noteDur = holdSteps * eighthSec;
+      const midi = melodyMidi(t, mDeg, t.leadOctave);
+      const leadAtk = t.style === 'dream' || t.style === 'hymn' || t.style === 'bell' ? 0.045 : 0.02;
+      const leadRel = t.slotKind === 'assault' ? 0.14 : 0.28;
+      const leadGain = t.slotKind === 'boss' ? 0.26 : t.slotKind === 'assault' ? 0.23 : 0.21;
+
+      this.scheduleNote(when, midi, t.leadWave, noteDur, leadGain, leadAtk, leadRel, 0, true);
+      // Warm chorus double for singing richness
+      if (t.leadDetune > 0) {
+        this.scheduleNote(when, midi, 'sine', noteDur, leadGain * 0.48, leadAtk * 1.2, leadRel + 0.06, t.leadDetune, true);
+      }
+      // Majestic octave double for boss finale tracks (pure consonance!)
+      if (t.slotKind === 'boss') {
+        this.scheduleNote(when, midi - 12, 'triangle', noteDur, leadGain * 0.55, leadAtk * 1.3, leadRel + 0.08, -3, true);
       }
     }
 
-    // Forward-moving crisp adventure drums
-    if (s === 0 || s === 6 || s === 8) this.playDrumKick(118, 52, 0.13, 0.28);
-    if (s === 4 || s === 12) this.playSoftPerc(0.085, 0.17, 2200, 1.0);
-    if (s % 2 === 0) this.playSoftPerc(0.028, 0.065, 3100, 1.4);
+    // 3) District-specific Bass patterns
+    this.scheduleBass(when, s, eighthSec, triad);
+
+    // 4) District-specific Arpeggio / Texture patterns
+    this.scheduleArp(when, s, eighthSec, triad);
+
+    // 5) District-specific Drum / Percussion grooves
+    this.scheduleDrums(when, bar, s);
   }
 
-  // 6〜9話: 強襲 — 白熱のアップテンポ・疾走バトル曲（コンセプト旋律はフックで軽く添える）
-  private tickAssault(bar: number, s: number, stepSec: number): void {
-    const { baseMidi, isMajor, motif } = this.theme;
-    // Urgent driving action progression (i - VI - III - VII in minor, vi - IV - I - V in major)
-    const prog = isMajor ? [5, 3, 0, 4] : [0, 5, 2, 6];
-    const triad = safeTriadDegrees(isMajor, prog[bar]);
+  private scheduleBass(when: number, s: number, eighthSec: number, triad: [number, number, number]): void {
+    const t = this.track;
+    const rootLow = chordMidi(t.rootMidi, t.isMajor, triad[0], 0);
+    const fifthLow = chordMidi(t.rootMidi, t.isMajor, triad[2], -1);
 
-    // Rapid driving 8th-note bassline (pure momentum!)
-    if (s % 2 === 0) {
-      const octShift = s % 4 === 2 ? 1 : 0;
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], octShift), 'triangle', stepSec * 1.45, 0.22, 0.008);
-    }
-
-    // Energetic rhythmic chord stabs on off-beats
-    if (s === 0 || s === 3 || s === 6 || s === 12) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], 1), 'triangle', stepSec * 1.2, 0.09, 0.008);
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[2], 1), 'triangle', stepSec * 1.2, 0.085, 0.008);
-    }
-
-    // High-energy rushing combat melody
-    const leadPatterns: number[][] = [
-      [triad[0] + 7, -1, triad[2], triad[0] + 7, triad[1] + 7, -1, triad[2], -1, triad[0] + 7, -1, triad[2], triad[1], triad[0], -1, triad[2], -1],
-      [triad[2], -1, triad[0] + 7, -1, triad[1] + 7, -1, triad[2] + 7, -1, triad[0] + 7, -1, triad[2], -1, triad[1], -1, triad[0], -1],
-      [
-        motif[0], -1, motif[1], -1, motif[2], -1, motif[3], -1,
-        motif[4], -1, motif[5], -1, motif[6], -1, motif[7], -1,
-      ],
-      [triad[0], triad[2], triad[0] + 7, -1, triad[1] + 7, -1, triad[2] + 7, -1, triad[0] + 7, -1, triad[2], -1, triad[1], triad[2], triad[0] + 7, -1],
-    ];
-    const deg = leadPatterns[bar][s];
-    if (deg >= 0) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, deg, 2), 'triangle', stepSec * 1.5, 0.21, 0.01);
-    }
-
-    // High-energy punchy combat drums (four-on-the-floor drive!)
-    if (s % 4 === 0 || (this.isLateAssault && s === 14)) {
-      this.playDrumKick(126, 48, 0.13, 0.34);
-    }
-    if (s === 4 || s === 12) {
-      this.playSoftPerc(0.08, 0.22, 2100, 0.9);
-    }
-    if (s % 2 === 1) {
-      this.playSoftPerc(0.025, 0.065, 3200, 1.5);
+    switch (t.bassStyle) {
+      case 'sustained':
+        if (s === 0) this.scheduleNote(when, rootLow, 'sine', eighthSec * 7.5, 0.24, 0.08, 0.4, 0, false);
+        if (s === 4) this.scheduleNote(when, fifthLow + 12, 'sine', eighthSec * 3.8, 0.14, 0.06, 0.3, 0, false);
+        break;
+      case 'march':
+        if (s === 0 || s === 4) {
+          const m = s === 0 ? rootLow : fifthLow + 12;
+          this.scheduleNote(when, m, 'triangle', eighthSec * 2.8, 0.22, 0.015, 0.22, 0, false);
+        } else if (s === 2 || s === 6) {
+          this.scheduleNote(when, rootLow, 'sine', eighthSec * 1.5, 0.13, 0.012, 0.14, 0, false);
+        }
+        break;
+      case 'bouncy':
+        if (s === 0 || s === 3 || s === 6) {
+          const m = s === 3 ? fifthLow + 12 : rootLow;
+          this.scheduleNote(when, m, 'triangle', eighthSec * 1.9, 0.22, 0.012, 0.15, 0, false);
+        }
+        break;
+      case 'driving':
+        this.scheduleNote(
+          when,
+          s % 2 === 0 ? rootLow : rootLow + 12,
+          'triangle',
+          eighthSec * 1.15,
+          s % 2 === 0 ? 0.22 : 0.13,
+          0.01,
+          0.12,
+          0,
+          false
+        );
+        break;
+      case 'syncopated':
+        if (s === 0 || s === 2 || s === 3 || s === 6) {
+          const m = s === 3 ? fifthLow + 12 : rootLow;
+          this.scheduleNote(when, m, 'triangle', eighthSec * 1.45, 0.22, 0.012, 0.14, 0, false);
+        }
+        break;
+      case 'ostinato':
+        if (s % 2 === 0) {
+          this.scheduleNote(when, rootLow, 'triangle', eighthSec * 1.7, 0.22, 0.012, 0.14, 0, false);
+        } else {
+          this.scheduleNote(when, fifthLow + 12, 'sine', eighthSec * 1.2, 0.14, 0.01, 0.1, 0, false);
+        }
+        break;
+      case 'octave':
+        if (s === 0) {
+          this.scheduleNote(when, rootLow - 12, 'sine', eighthSec * 7.8, 0.27, 0.05, 0.45, 0, false);
+          this.scheduleNote(when, rootLow, 'triangle', eighthSec * 7.2, 0.20, 0.04, 0.36, 0, false);
+        } else if (s === 4) {
+          this.scheduleNote(when, fifthLow, 'sine', eighthSec * 3.8, 0.22, 0.04, 0.32, 0, false);
+        }
+        break;
     }
   }
 
-  // 10話: ボス戦 — 圧倒的に壮大な決戦オーケストラ・シンセ（コンセプト旋律は気高い主題として挿入）
-  private tickBoss(bar: number, s: number, stepSec: number): void {
-    const { baseMidi, isMajor, motif } = this.theme;
-    // Wide epic 4-bar harmonic arc (always grand, completely consonant!)
-    const prog = isMajor ? [0, 4, 5, 3] : [0, 5, 2, 6];
-    const triad = safeTriadDegrees(isMajor, prog[bar]);
+  private scheduleArp(when: number, s: number, eighthSec: number, triad: [number, number, number]): void {
+    const t = this.track;
+    if (t.arpStyle === 'none') return;
 
-    // 1) Massive lush orchestral pad/choir chord swell across the full bar
-    if (s === 0) {
-      this.playPadTriad(triad, stepSec * 15.8, 0.105, 0.16, 1, this.isFinalBoss || bar >= 2);
-      // Monumental double-octave sub-bass swell
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], -1), 'sine', stepSec * 15, 0.26, 0.06);
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], 0), 'triangle', stepSec * 14, 0.2, 0.05);
-      // Stage 100 celestial fifth shimmer (pure consonance on root!)
-      if (this.isFinalBoss) {
-        this.playVoice(scaleMidi(baseMidi, isMajor, triad[2], 2), 'sine', stepSec * 14, 0.065, 0.22);
+    const seq = [triad[0], triad[1], triad[2], triad[0] + 7];
+    const deg = seq[s % 4];
+    let midi = chordMidi(t.rootMidi, t.isMajor, deg, 1);
+    if (t.slotKind === 'defense' && midi > 67) midi -= 12;
+
+    switch (t.arpStyle) {
+      case 'gentle': {
+        const gMidi = midi + 12 > (t.slotKind === 'defense' ? 72 : 79) ? midi : midi + 12;
+        if (s % 2 === 0) this.scheduleNote(when, gMidi, 'sine', eighthSec * 2.4, 0.065, 0.03, 0.32, 0, true);
+        break;
+      }
+      case 'sparkle':
+        this.scheduleNote(when, midi + 12, 'triangle', eighthSec * 1.3, 0.085, 0.012, 0.2, 2, true);
+        break;
+      case 'pulse':
+        this.scheduleNote(when, midi, 'sine', eighthSec * 1.15, 0.095, 0.01, 0.14, 0, true);
+        break;
+      case 'sweep':
+        this.scheduleNote(when, midi + (s >= 4 ? 12 : 0), 'triangle', eighthSec * 1.6, 0.095, 0.015, 0.22, 3, true);
+        break;
+      case 'chime':
+        if (s === 0 || s === 3 || s === 6) {
+          this.scheduleNote(when, midi + 12, 'sine', eighthSec * 3.8, 0.11, 0.012, 0.65, 3, true);
+        }
+        break;
+      case 'cascade': {
+        const up = [triad[0], triad[1], triad[2], triad[0] + 7, triad[1] + 7, triad[2] + 7, triad[0] + 7, triad[2]];
+        const cm = chordMidi(t.rootMidi, t.isMajor, up[s], 1);
+        this.scheduleNote(when, cm, 'sine', eighthSec * 2.2, 0.09, 0.018, 0.35, 3, true);
+        break;
       }
     }
+  }
 
-    // 2) Rolling heroic bass ostinato driving beneath the choir
-    if (s === 8) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[2], -1), 'sine', stepSec * 7.2, 0.22, 0.04);
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], 0), 'triangle', stepSec * 6.5, 0.17, 0.03);
-    }
-    if (s === 4 || s === 12) {
-      this.playVoice(scaleMidi(baseMidi, isMajor, triad[0], 0), 'triangle', stepSec * 2.5, 0.14, 0.02);
-    }
-
-    // 3) Sweeping harp/celesta-like soaring arpeggio (builds immense scale on bars 1-3)
-    const arpStep = bar === 0 ? s % 4 === 0 : s % 2 === 0;
-    if (arpStep) {
-      const arpNotes = [triad[0], triad[1], triad[2], triad[0] + 7, triad[2], triad[1]];
-      const aDeg = arpNotes[(bar * 4 + Math.floor(s / 2)) % arpNotes.length];
-      this.playVoice(
-        scaleMidi(baseMidi, isMajor, aDeg, 2),
-        'sine',
-        stepSec * 2.4,
-        bar >= 2 ? 0.095 : 0.075,
-        0.015
-      );
-    }
-
-    // 4) Soaring dramatic boss melody (pure octave double — ZERO parallel-5th dissonance!)
-    const bossMelodies: number[][] = [
-      // Bar 0: Noble fanfare rise
-      [triad[0], -1, -1, -1, triad[2], -1, -1, -1, triad[0] + 7, -1, -1, -1, triad[2], -1, triad[1], -1],
-      // Bar 1: Sweeping climax arch
-      [triad[1], -1, triad[2], -1, triad[0] + 7, -1, -1, -1, triad[1] + 7, -1, triad[0] + 7, -1, triad[2], -1, -1, -1],
-      // Bar 2: District motif reborn as a grand anthem
-      [
-        motif[0], -1, motif[1], -1, motif[2], -1, motif[3], -1,
-        motif[4], -1, motif[5], -1, motif[6], -1, motif[7], -1,
-      ],
-      // Bar 3: Dramatic resolve preparing the loop back to Bar 0
-      [triad[2], -1, -1, -1, triad[0] + 7, -1, -1, -1, triad[2], -1, triad[1], -1, triad[0], -1, -1, -1],
-    ];
-    const bDeg = bossMelodies[bar][s];
-    if (bDeg >= 0) {
-      const mainMidi = scaleMidi(baseMidi, isMajor, bDeg, 2);
-      this.playVoice(mainMidi, 'triangle', stepSec * 3.8, 0.22, 0.025);
-      // Warm lower-octave brass double (pure consonant octave!)
-      this.playVoice(mainMidi - 12, 'triangle', stepSec * 3.8, 0.14, 0.03);
-    }
-
-    // 5) Cinematic timpani & orchestral snare crescendo
-    if (s === 0 || s === 6 || s === 8) {
-      this.playDrumKick(92, 40, 0.26, 0.4); // deep timpani boom
-    }
-    if (s === 12) {
-      this.playSoftPerc(0.14, 0.22, 1600, 0.8);
-      this.playDrumKick(96, 42, 0.22, 0.34);
-    }
-    if (bar === 3 && (s === 14 || s === 15)) {
-      this.playDrumKick(100, 44, 0.14, 0.26); // dramatic turnaround timpani roll
-    }
-    if (s % 4 === 2) {
-      this.playSoftPerc(0.038, 0.06, 2200, 1.2);
+  private scheduleDrums(when: number, bar: number, s: number): void {
+    const t = this.track;
+    switch (t.drumStyle) {
+      case 'minimal':
+        if (s === 0) this.scheduleKick(when, 90, 46, 0.22, 0.24);
+        if (s === 4) this.schedulePerc(when, 0.06, 0.055, 1600, 1.3);
+        break;
+      case 'sway':
+        if (s === 0 || s === 6) this.scheduleKick(when, 98, 48, 0.18, 0.28);
+        if (s === 4) this.schedulePerc(when, 0.08, 0.11, 1800, 1.0);
+        if (s === 2 || s === 6) this.schedulePerc(when, 0.035, 0.05, 2900, 1.4);
+        break;
+      case 'soft_pulse':
+        if (s === 0 || s === 4) this.scheduleKick(when, 94, 46, 0.2, 0.28);
+        if (s % 2 === 1) this.schedulePerc(when, 0.035, 0.05, 2500, 1.3);
+        break;
+      case 'march':
+        if (s === 0 || s === 4) this.scheduleKick(when, 106, 46, 0.22, 0.40);
+        if (s === 2 || s === 6) {
+          this.schedulePerc(when, 0.11, 0.22, 1650, 0.9);
+          this.scheduleKick(when, 148, 86, 0.09, 0.16);
+        }
+        if (s === 7 && bar === 3) this.schedulePerc(when, 0.09, 0.18, 1700, 0.9);
+        break;
+      case 'shuffle':
+        if (s === 0 || s === 5) this.scheduleKick(when, 114, 50, 0.16, 0.34);
+        if (s === 2 || s === 6) this.schedulePerc(when, 0.085, 0.19, 2100, 0.95);
+        if (s % 2 === 1) this.schedulePerc(when, 0.03, 0.06, 3000, 1.3);
+        break;
+      case 'four_floor':
+        if (s % 2 === 0) this.scheduleKick(when, 122, 48, 0.15, 0.38);
+        if (s === 2 || s === 6) this.schedulePerc(when, 0.085, 0.22, 2200, 0.9);
+        if (s % 2 === 1) this.schedulePerc(when, 0.028, 0.075, 3200, 1.4);
+        break;
+      case 'breakbeat':
+        if (s === 0 || s === 3 || s === 5) this.scheduleKick(when, 126, 48, 0.14, 0.38);
+        if (s === 2 || s === 6) this.schedulePerc(when, 0.09, 0.23, 2100, 0.85);
+        if (s === 7) this.schedulePerc(when, 0.04, 0.09, 2800, 1.2);
+        break;
+      case 'clockwork':
+        if (s === 0 || s === 4) this.scheduleKick(when, 102, 46, 0.17, 0.34);
+        this.schedulePerc(when, 0.024, s % 2 === 0 ? 0.07 : 0.04, 3400, 1.8);
+        if (s === 2 || s === 6) this.schedulePerc(when, 0.08, 0.15, 1900, 1.1);
+        break;
+      case 'timpani':
+        if (s === 0 || s === 3 || s === 4) this.scheduleKick(when, 90, 38, 0.32, 0.44);
+        if (s === 6) {
+          this.schedulePerc(when, 0.15, 0.24, 1550, 0.78);
+          this.scheduleKick(when, 96, 40, 0.28, 0.38);
+        }
+        if (bar === 3 && s === 7) this.scheduleKick(when, 100, 42, 0.22, 0.32);
+        break;
     }
   }
 }
