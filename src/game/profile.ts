@@ -122,7 +122,6 @@ export function normalizeProfile(raw?: Partial<PlayerProfile> | null): PlayerPro
       : undefined,
     stageScores:
       raw.stageScores && typeof raw.stageScores === 'object' ? { ...raw.stageScores } : {},
-    driveAutoSync: typeof raw.driveAutoSync === 'boolean' ? raw.driveAutoSync : true,
     defeatedEnemyKeys: Array.isArray(raw.defeatedEnemyKeys)
       ? Array.from(new Set(raw.defeatedEnemyKeys.filter((k): k is string => typeof k === 'string')))
       : [],

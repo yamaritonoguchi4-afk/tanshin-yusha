@@ -1,14 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
-  Cloud,
   Copy,
   Database,
   Download,
   ExternalLink,
   Eye,
   Link2,
-  LogOut,
   Maximize2,
   Minimize2,
   RefreshCw,
@@ -20,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import { canClassEquipWeapon, getWeaponById } from '../game/catalog';
-import type { DriveUserSummary } from '../game/googleDrive';
 import {
   DIFFICULTY_PRESETS,
   DifficultyKey,
@@ -70,18 +67,10 @@ interface MenuModalProps {
   isFullscreen?: boolean;
   fsNote?: string;
   onToggleFullscreen?: () => void;
-  driveUser?: DriveUserSummary | null;
-  driveAutoSync?: boolean;
-  driveBusy?: boolean;
-  driveStatus?: string;
-  driveError?: string;
-  driveLastSavedAt?: string;
-  driveFileExists?: boolean | null;
-  onDriveSignIn?: () => void;
-  onDriveSignOut?: () => void;
-  onDriveSave?: () => void;
-  onDriveLoad?: () => void;
-  onToggleDriveAutoSync?: (next: boolean) => void;
+  autoSaveEnabled?: boolean;
+  autoSaveStatus?: string;
+  onToggleAutoSave?: (next: boolean) => void;
+  onQuickLoadLocal?: () => Promise<boolean> | void;
 }
 
 export const MenuModal: React.FC<MenuModalProps> = ({
@@ -120,21 +109,13 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   isFullscreen: isFullscreenProp,
   fsNote: fsNoteProp,
   onToggleFullscreen: onToggleFullscreenProp,
-  driveUser = null,
-  driveAutoSync = true,
-  driveBusy = false,
-  driveStatus = '',
-  driveError = '',
-  driveLastSavedAt = '',
-  driveFileExists = null,
-  onDriveSignIn,
-  onDriveSignOut,
-  onDriveSave,
-  onDriveLoad,
-  onToggleDriveAutoSync,
+  autoSaveEnabled = true,
+  autoSaveStatus = '',
+  onToggleAutoSave,
+  onQuickLoadLocal,
 }) => {
   const [activeTab, setActiveTab] = useState<MenuTab>(initialTab);
-  const [confirmDriveOverwrite, setConfirmDriveOverwrite] = useState(false);
+  const [quickLoadBusy, setQuickLoadBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedSave, setCopiedSave] = useState(false);
   const [copiedShareUrl, setCopiedShareUrl] = useState(false);
@@ -478,6 +459,33 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           </button>
         </div>
 
+        {/* Prominent Fullscreen Action Bar at the top of Menu during Missions */}
+        {inMission && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-5 py-2.5">
+            <div className="text-xs font-medium text-blue-950">
+              表示サイズ切替（Escでメニューを閉じると再開）
+              {fsNote && <span className="ml-2 text-amber-800">{fsNote}</span>}
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 transition-colors whitespace-nowrap"
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="h-4 w-4" />
+                  フルスクリーン解除
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="h-4 w-4" />
+                  フルスクリーン表示
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
         {/* Tabs */}
         <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-5 pt-2">
           {(isCreatorMode
@@ -792,26 +800,30 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                       {Math.round(z * 100)}%
                     </button>
                   ))}
-                  <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
-                  <button
-                    type="button"
-                    onClick={handleToggleFullscreen}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
-                  >
-                    {isFullscreen ? (
-                      <>
-                        <Minimize2 className="h-3.5 w-3.5" />
-                        フルスクリーン解除
-                      </>
-                    ) : (
-                      <>
-                        <Maximize2 className="h-3.5 w-3.5" />
-                        フルスクリーン
-                      </>
-                    )}
-                  </button>
+                  {!inMission && (
+                    <>
+                      <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={handleToggleFullscreen}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                      >
+                        {isFullscreen ? (
+                          <>
+                            <Minimize2 className="h-3.5 w-3.5" />
+                            フルスクリーン解除
+                          </>
+                        ) : (
+                          <>
+                            <Maximize2 className="h-3.5 w-3.5" />
+                            フルスクリーン
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
                 </div>
-                {fsNote && (
+                {!inMission && fsNote && (
                   <p className="text-xs text-amber-800">{fsNote}</p>
                 )}
               </section>
@@ -963,137 +975,73 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
           {activeTab === 'crypto' && (
             <div className="space-y-5">
-              {/* Google Drive Cloud Save Section (Optional — game remains playable without sign-in) */}
+              {/* Local Browser Auto-Save Section (Cookie Clicker style same-device quick save/load) */}
               <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-4 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <Cloud className="h-4 w-4 text-blue-700" />
+                      <Database className="h-4 w-4 text-blue-700" />
                       <h3 className="text-sm font-semibold text-slate-900">
-                        Google ドライブ連携（自動セーブ／自動ロード）
+                        自動セーブ／クイックロード（この端末のブラウザ保存）
                       </h3>
                     </div>
                     <p className="text-xs text-slate-600">
-                      あなたのGoogleドライブ内の専用ファイル（<span className="font-mono">tanshin-yusha-save.txt</span>）のみを安全に保存・読込します。連携しない場合も、下のテキスト書き出し・読み込みで遊べます。
+                      同じ端末・同じブラウザであれば、自動保存されたデータからワンクリックで素早く再開できます（別端末への引き継ぎやバックアップは下のテキスト／ファイル保存をご利用ください）。
                     </p>
                   </div>
-                  {!driveUser || !driveUser.hasToken ? (
-                    <button
-                      type="button"
-                      disabled={driveBusy}
-                      onClick={() => onDriveSignIn?.()}
-                      className="inline-flex h-10 items-center gap-2.5 rounded-full border border-[#747775] bg-white px-4 text-sm font-medium text-[#1F1F1F] shadow-sm hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-                    >
-                      <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83z" />
-                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.94-2.91l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.13 0-5.78-2.11-6.73-4.96H1.26v3.11A12 12 0 0 0 12 24z" />
-                        <path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.37-2.28V6.61H1.26A12 12 0 0 0 0 12c0 1.94.46 3.77 1.26 5.39l4.01-3.11z" />
-                        <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.26 6.61l4.01 3.11C6.22 6.87 8.87 4.76 12 4.76z" />
-                      </svg>
-                      {driveUser ? 'Googleドライブに再接続' : 'Sign in with Google'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={driveBusy}
-                      onClick={() => onDriveSignOut?.()}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      連携解除
-                    </button>
-                  )}
+                  <label className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 cursor-pointer select-none whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={autoSaveEnabled}
+                      onChange={(e) => onToggleAutoSave?.(e.target.checked)}
+                      className="h-4 w-4 accent-blue-600"
+                    />
+                    この端末に自動セーブ
+                  </label>
                 </div>
 
-                {driveUser && (
-                  <div className="space-y-2.5 border-t border-blue-200/80 pt-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-slate-800">
-                        接続中: {driveUser.email || driveUser.displayName}
-                        {!driveUser.hasToken && (
-                          <span className="ml-2 font-semibold text-amber-700">（権限の再ログインが必要です）</span>
-                        )}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-blue-200/80 pt-2.5">
+                  <div className="text-xs text-slate-700">
+                    {envelope ? (
+                      <span className="font-mono">
+                        保存済み · 最終保存: {new Date(envelope.savedAt).toLocaleString('ja-JP')}
                       </span>
-                      <label className="inline-flex items-center gap-2 cursor-pointer select-none font-medium text-slate-800">
-                        <input
-                          type="checkbox"
-                          checked={driveAutoSync}
-                          onChange={(e) => onToggleDriveAutoSync?.(e.target.checked)}
-                          className="h-4 w-4 accent-blue-600"
-                        />
-                        自動セーブ／自動ロードを有効にする
-                      </label>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
+                    ) : (
+                      <span className="text-slate-500">まだこの端末に保存データはありません</span>
+                    )}
+                    {autoSaveStatus && (
+                      <span className="ml-2 font-medium text-emerald-700">{autoSaveStatus}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {envelope && onQuickLoadLocal && (
                       <button
                         type="button"
-                        disabled={driveBusy || inMission || !driveUser.hasToken}
+                        disabled={quickLoadBusy}
                         onClick={() => {
-                          if (driveFileExists === false) {
-                            onDriveSave?.();
-                          } else {
-                            setConfirmDriveOverwrite(true);
-                          }
+                          setQuickLoadBusy(true);
+                          Promise.resolve(onQuickLoadLocal()).finally(() => setQuickLoadBusy(false));
                         }}
                         className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
                       >
-                        <Upload className="h-3.5 w-3.5" />
-                        {driveFileExists === false ? 'ドライブに新規保存' : '今すぐドライブへ保存'}
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {quickLoadBusy ? '読み込み中...' : '続きから再開'}
                       </button>
-                      <button
-                        type="button"
-                        disabled={driveBusy || !driveUser.hasToken}
-                        onClick={() => onDriveLoad?.()}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-40"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        ドライブから読み込み
-                      </button>
-                      {driveLastSavedAt && (
-                        <span className="font-mono text-[11px] text-slate-600">
-                          最終同期: {new Date(driveLastSavedAt).toLocaleString('ja-JP')}
-                        </span>
-                      )}
-                    </div>
-
-                    {confirmDriveOverwrite && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-                        <span>
-                          {driveFileExists === true
-                            ? 'Googleドライブ上のセーブデータを現在の進行状況で上書きしますか？'
-                            : 'Googleドライブにセーブデータを保存しますか？（既存ファイルがある場合は上書きされます）'}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmDriveOverwrite(false);
-                              onDriveSave?.();
-                            }}
-                            className="rounded bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-700"
-                          >
-                            {driveFileExists === true ? '上書き保存する' : '保存する'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDriveOverwrite(false)}
-                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-50"
-                          >
-                            キャンセル
-                          </button>
-                        </div>
-                      </div>
                     )}
+                    <button
+                      type="button"
+                      disabled={inMission}
+                      onClick={() => {
+                        setSavedFileNote('');
+                        void onSaveNow();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-40"
+                    >
+                      <Database className="h-3.5 w-3.5" />
+                      {inMission ? 'ミッション中は不可' : '今すぐこの端末に保存'}
+                    </button>
                   </div>
-                )}
-
-                {driveStatus && (
-                  <div className="text-xs font-medium text-emerald-800">{driveStatus}</div>
-                )}
-                {driveError && (
-                  <div className="text-xs font-medium text-red-700">{driveError}</div>
-                )}
+                </div>
               </div>
 
               <hr className="border-slate-200" />

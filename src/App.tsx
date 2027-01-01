@@ -23,16 +23,6 @@ import {
 } from './game/cryptoSave';
 import { bgmFX } from './game/bgm';
 import { GameEngine } from './game/engine';
-import {
-  DriveAuthError,
-  DriveUserSummary,
-  hasActiveDriveToken,
-  loadTextFromDrive,
-  saveTextToDrive,
-  signInForGoogleDrive,
-  signOutGoogleDrive,
-  subscribeDriveAuth,
-} from './game/googleDrive';
 import { isStageUnlocked } from './game/mapGen';
 import {
   createDefaultProfile,
@@ -197,6 +187,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuTab, setMenuTab] = useState<MenuTab>('params');
   const menuOpenRef = useRef(false);
+  const justExitedFsAtRef = useRef(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fsNote, setFsNote] = useState('');
   const [detectedPlatform] = useState<'pc' | 'touch'>(() => detectDevicePlatform());
@@ -212,24 +203,26 @@ export default function App() {
     return loaded;
   });
 
-  // Google Drive Cloud Save/Load (in-memory access token only; optional)
-  const [driveUser, setDriveUser] = useState<DriveUserSummary | null>(null);
-  const [driveBusy, setDriveBusy] = useState(false);
-  const [driveStatus, setDriveStatus] = useState('');
-  const [driveError, setDriveError] = useState('');
-  const [driveLastSavedAt, setDriveLastSavedAt] = useState('');
-  const [driveFileExists, setDriveFileExists] = useState<boolean | null>(null);
+  // Same-device browser auto-save (localStorage — larger limit than cookies, instant resume on same device)
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('sheetant_auto_save_enabled_v1');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
+  const [autoSaveStatus, setAutoSaveStatus] = useState('');
+  const [titleResumeBusy, setTitleResumeBusy] = useState(false);
+  const autoSaveEnabledRef = useRef(autoSaveEnabled);
+  const skipNextHubAutoSaveRef = useRef(true);
+  const hubAutoSaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    return subscribeDriveAuth((u) => {
-      setDriveUser(u);
-      if (!u) {
-        setDriveStatus('');
-        setDriveError('');
-        setDriveFileExists(null);
-      }
-    });
-  }, []);
+    autoSaveEnabledRef.current = autoSaveEnabled;
+  }, [autoSaveEnabled]);
 
   useEffect(() => {
     menuOpenRef.current = menuOpen;
@@ -237,7 +230,21 @@ export default function App() {
 
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const nowFs = Boolean(document.fullscreenElement);
+      setIsFullscreen((prevFs) => {
+        if (
+          prevFs &&
+          !nowFs &&
+          engineRef.current?.getPhase() === 'PLAYING' &&
+          !menuOpenRef.current
+        ) {
+          justExitedFsAtRef.current = Date.now();
+          setMenuTab('params');
+          setMenuOpen(true);
+          engineRef.current.setPhase('PAUSED');
+        }
+        return nowFs;
+      });
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
@@ -289,11 +296,57 @@ export default function App() {
     []
   );
 
-  const handleUpdateProfile = useCallback((next: PlayerProfile) => {
-    const normalized = normalizeProfile(next);
-    profileRef.current = normalized;
-    setProfile(normalized);
-    engineRef.current?.setProfile(normalized);
+  const triggerLocalAutoSave = useCallback(
+    async (profileOverride?: PlayerProfile, reason = '自動セーブ') => {
+      if (!autoSaveEnabledRef.current || !engineRef.current) return;
+      if (engineRef.current.isTestRangeActive()) return;
+      try {
+        const enriched: SavePayload = {
+          ...engineRef.current.getSavePayload(),
+          profile: profileOverride || profileRef.current,
+        };
+        const exported = await exportEncryptedSaveText(enriched);
+        setEnvelope(exported.envelope);
+        setSaveText(exported.saveText);
+        setAutoSaveStatus(`${reason}しました`);
+      } catch {
+        setAutoSaveStatus('自動セーブに失敗しました');
+      }
+    },
+    []
+  );
+
+  const handleUpdateProfile = useCallback(
+    (next: PlayerProfile) => {
+      const normalized = normalizeProfile(next);
+      profileRef.current = normalized;
+      setProfile(normalized);
+      engineRef.current?.setProfile(normalized);
+      if (
+        autoSaveEnabledRef.current &&
+        !skipNextHubAutoSaveRef.current &&
+        engineRef.current?.getPhase() === 'HUB' &&
+        !engineRef.current.isTestRangeActive()
+      ) {
+        if (hubAutoSaveTimerRef.current !== null) {
+          window.clearTimeout(hubAutoSaveTimerRef.current);
+        }
+        hubAutoSaveTimerRef.current = window.setTimeout(() => {
+          hubAutoSaveTimerRef.current = null;
+          void triggerLocalAutoSave(profileRef.current, '自動セーブ');
+        }, 700);
+      }
+      skipNextHubAutoSaveRef.current = false;
+    },
+    [triggerLocalAutoSave]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (hubAutoSaveTimerRef.current !== null) {
+        window.clearTimeout(hubAutoSaveTimerRef.current);
+      }
+    };
   }, []);
 
   const handleMissionEnd = useCallback(
@@ -325,41 +378,16 @@ export default function App() {
         }
       }
 
+      skipNextHubAutoSaveRef.current = true;
       handleUpdateProfile(updatedProfile);
       setMissionResult({ ...result, entries: resolvedEntries, isNewBest });
 
-      // Opt-in Google Drive auto-save after mission completion (strictly when connected with active token)
-      if (
-        updatedProfile.driveAutoSync !== false &&
-        hasActiveDriveToken() &&
-        engineRef.current
-      ) {
-        void (async () => {
-          try {
-            const enriched: SavePayload = {
-              ...engineRef.current!.getSavePayload(),
-              profile: updatedProfile,
-            };
-            const exported = await exportEncryptedSaveText(enriched);
-            setEnvelope(exported.envelope);
-            setSaveText(exported.saveText);
-            const saved = await saveTextToDrive(exported.saveText);
-            setDriveLastSavedAt(saved.modifiedTime);
-            setDriveFileExists(true);
-            setDriveStatus('Googleドライブへ自動セーブしました');
-            setDriveError('');
-          } catch (err) {
-            if (err instanceof DriveAuthError && err.isAuthExpired) {
-              setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
-            }
-            setDriveError(
-              err instanceof Error ? `自動セーブ失敗: ${err.message}` : '自動セーブに失敗しました'
-            );
-          }
-        })();
+      // Same-device browser auto-save right after mission completion
+      if (autoSaveEnabledRef.current && engineRef.current) {
+        void triggerLocalAutoSave(updatedProfile, 'クリア後に自動セーブ');
       }
     },
-    [handleUpdateProfile]
+    [handleUpdateProfile, triggerLocalAutoSave]
   );
 
   const performEncryptedSave = useCallback(
@@ -431,122 +459,51 @@ export default function App() {
     [pushLog]
   );
 
-  const handleDriveSave = useCallback(async () => {
-    if (!engineRef.current) return;
-    setDriveBusy(true);
-    setDriveError('');
-    setDriveStatus('');
+  const handleToggleAutoSave = useCallback((next: boolean) => {
+    setAutoSaveEnabled(next);
+    autoSaveEnabledRef.current = next;
     try {
-      const enriched: SavePayload = {
-        ...engineRef.current.getSavePayload(),
-        profile: profileRef.current,
-      };
-      const exported = await exportEncryptedSaveText(enriched);
-      setEnvelope(exported.envelope);
-      setSaveText(exported.saveText);
-      const saved = await saveTextToDrive(exported.saveText);
-      setDriveLastSavedAt(saved.modifiedTime);
-      setDriveFileExists(true);
-      setDriveStatus(
-        saved.created
-          ? 'Googleドライブにセーブファイルを新規作成しました'
-          : 'Googleドライブのセーブデータを上書き保存しました'
-      );
-      pushLog('SAVE', 'Googleドライブ保存完了', `modified=${saved.modifiedTime}`);
-    } catch (err) {
-      if (err instanceof DriveAuthError && err.isAuthExpired) {
-        setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
-      }
-      setDriveError(err instanceof Error ? err.message : 'Googleドライブ保存に失敗しました');
-    } finally {
-      setDriveBusy(false);
+      window.localStorage.setItem('sheetant_auto_save_enabled_v1', next ? '1' : '0');
+    } catch {
+      // ignore storage errors
     }
-  }, [pushLog]);
-
-  const handleDriveLoad = useCallback(async () => {
-    setDriveBusy(true);
-    setDriveError('');
-    setDriveStatus('');
-    try {
-      const loaded = await loadTextFromDrive();
-      if (!loaded) {
-        setDriveFileExists(false);
-        setDriveStatus('Googleドライブにセーブファイルがまだありません。「ドライブに新規保存」で作成できます。');
-        return;
-      }
-      setDriveFileExists(true);
-      const ok = await handleImportSaveText(loaded.text);
-      if (ok) {
-        setDriveLastSavedAt(loaded.modifiedTime);
-        setDriveStatus('Googleドライブからセーブデータを読み込みました');
-      } else {
-        setDriveError('ドライブ上のセーブファイルの検証に失敗しました');
-      }
-    } catch (err) {
-      if (err instanceof DriveAuthError && err.isAuthExpired) {
-        setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
-      }
-      setDriveError(err instanceof Error ? err.message : 'Googleドライブ読込に失敗しました');
-    } finally {
-      setDriveBusy(false);
-    }
-  }, [handleImportSaveText]);
-
-  const handleDriveSignIn = useCallback(async () => {
-    setDriveBusy(true);
-    setDriveError('');
-    setDriveStatus('');
-    try {
-      const user = await signInForGoogleDrive();
-      setDriveUser(user);
-      setDriveStatus('Googleドライブと接続しました');
-      // If auto-sync is enabled, check & auto-load existing Drive save once on sign-in
-      if (profileRef.current.driveAutoSync !== false) {
-        const loaded = await loadTextFromDrive();
-        if (loaded) {
-          setDriveFileExists(true);
-          const ok = await handleImportSaveText(loaded.text);
-          if (ok) {
-            setDriveLastSavedAt(loaded.modifiedTime);
-            setDriveStatus('Googleドライブから最新のセーブデータを自動読み込みしました');
-          }
-        } else {
-          setDriveFileExists(false);
-          setDriveStatus('接続完了（ドライブ上にまだセーブはありません。「ドライブに新規保存」で作成できます）');
-        }
-      }
-    } catch (err) {
-      if (err instanceof DriveAuthError && err.isAuthExpired) {
-        setDriveUser((prev) => (prev ? { ...prev, hasToken: false } : null));
-      }
-      setDriveError(err instanceof Error ? err.message : 'Googleログインに失敗しました');
-    } finally {
-      setDriveBusy(false);
-    }
-  }, [handleImportSaveText]);
-
-  const handleDriveSignOut = useCallback(async () => {
-    setDriveBusy(true);
-    try {
-      await signOutGoogleDrive();
-      setDriveUser(null);
-      setDriveFileExists(null);
-      setDriveStatus('Googleドライブ連携を解除しました');
-      setDriveError('');
-    } finally {
-      setDriveBusy(false);
-    }
+    setAutoSaveStatus(next ? '自動セーブを有効にしました' : '自動セーブをオフにしました');
   }, []);
 
-  const handleToggleDriveAutoSync = useCallback(
-    (next: boolean) => {
-      handleUpdateProfile({ ...profileRef.current, driveAutoSync: next });
-      setDriveStatus(
-        next ? '自動セーブ／自動ロードを有効にしました' : '自動セーブ／自動ロードを無効にしました'
+  const handleQuickLoadLocal = useCallback(async (): Promise<boolean> => {
+    const res = await loadAndVerifyEncryptedState();
+    if (res.ok && res.payload && res.envelope) {
+      setEnvelope(res.envelope);
+      setSaveText(encodeEnvelopeToSaveText(res.envelope));
+      const restoredProfile = normalizeProfile(res.payload.profile);
+      profileRef.current = restoredProfile;
+      setProfile(restoredProfile);
+      setConfig((prev) => ({
+        ...prev,
+        difficultyKey: res.payload!.difficultyKey,
+        shuraMultiplier: Math.max(32, res.payload!.shuraMultiplier || 64),
+        allWeaponsUnlocked: Boolean(res.payload!.allWeaponsUnlocked),
+        touchControls: restoredProfile.touchControls
+          ? { ...DEFAULT_TOUCH_CONFIG, ...restoredProfile.touchControls }
+          : prev.touchControls,
+      }));
+      engineRef.current?.setProfile(restoredProfile);
+      engineRef.current?.applySavePayload({ ...res.payload, profile: restoredProfile });
+      setMissionResult(null);
+      setMenuOpen(false);
+      setSaveFeedback('自動セーブから復元しました（拠点画面へ移動しました）');
+      setAutoSaveStatus('復元しました');
+      pushLog(
+        'DECRYPT_OK',
+        'この端末の自動セーブから復元完了',
+        `クラス=${restoredProfile.bodyClass} · 難易度=${res.payload.difficultyKey}`
       );
-    },
-    [handleUpdateProfile]
-  );
+      return true;
+    }
+    setSaveFeedback(res.reason);
+    setAutoSaveStatus(res.reason);
+    return false;
+  }, [pushLog]);
 
   const handleVerifySave = useCallback(async () => {
     const res = await loadAndVerifyEncryptedState();
@@ -627,6 +584,30 @@ export default function App() {
     engine.startLoop();
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape' && Date.now() - justExitedFsAtRef.current < 200) {
+        e.preventDefault();
+        return;
+      }
+      if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          const curPhase = engine.getPhase();
+          if (curPhase === 'PLAYING' || curPhase === 'PAUSED') {
+            e.preventDefault();
+            setMinimapMode((prev) => {
+              const next: 'solid' | 'translucent' | 'hidden' =
+                prev === 'solid' ? 'translucent' : prev === 'translucent' ? 'hidden' : 'solid';
+              try {
+                window.localStorage.setItem('sheetant_minimap_mode', next);
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            });
+            return;
+          }
+        }
+      }
       const menuCode = profileRef.current.keyBindings.menu;
       if (e.code === menuCode || e.code === 'Escape') {
         const curPhase = engine.getPhase();
@@ -652,12 +633,23 @@ export default function App() {
       engine.handleKeyDown(e);
     };
 
+    const onWindowMouseUp = (e: MouseEvent) => {
+      engine.handleMouseUp(e);
+    };
+    const onWindowBlur = () => {
+      engine.clearPointerState();
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', engine.handleKeyUp);
+    window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('blur', onWindowBlur);
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', engine.handleKeyUp);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('blur', onWindowBlur);
       engine.stopLoop();
       engineRef.current = null;
     };
@@ -754,6 +746,7 @@ export default function App() {
 
   const handleNewGame = () => {
     const fresh = createDefaultProfile();
+    skipNextHubAutoSaveRef.current = true;
     handleUpdateProfile(fresh);
     setMissionResult(null);
     engineRef.current?.returnToHub();
@@ -911,161 +904,35 @@ export default function App() {
 
       {/* Persistent Canvas Shell (always mounted for engine) */}
       <div className={`flex h-full w-full flex-col ${hud.phase === 'HUB' ? 'invisible pointer-events-none' : ''}`}>
-        {/* Compact Top Bar */}
-        <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-300 bg-white px-4">
-          <div className="flex items-center gap-3 min-w-0 overflow-hidden">
-            <span className="whitespace-nowrap shrink-0 text-sm font-semibold tracking-tight text-slate-900">
-              単身勇者（仮）
-            </span>
-            {config.showGridHeaders && (
-              <>
-                <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
-                <span className="whitespace-nowrap shrink-0 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 tabular-nums">
-                  {hud.cellLabel}
-                </span>
-              </>
-            )}
-            {hud.phase === 'PLAYING' && hud.stagePhaseLabel && (
-              <span className="hidden xl:inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                <span>#{hud.stageId} {hud.stagePhaseLabel}</span>
-                {hud.bgmTrackLabel && (
-                  <span className="font-mono text-[10px] text-slate-500">· {hud.bgmTrackLabel}</span>
-                )}
+        {/* Top Bar (hidden during active missions to maximize the play viewport) */}
+        {!inMission && (
+          <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-300 bg-white px-4">
+            <div className="flex items-center gap-3 min-w-0 overflow-hidden">
+              <span className="whitespace-nowrap shrink-0 text-sm font-semibold tracking-tight text-slate-900">
+                単身勇者（仮）
               </span>
-            )}
-
-            {/* HP */}
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className="font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
-                HP {hud.hp}/{hud.maxHp}
-              </span>
-              <div className="h-2 w-20 overflow-hidden rounded-sm bg-slate-200">
-                <div
-                  className={`h-full transition-[width] duration-150 ${
-                    hpPct > 50 ? 'bg-emerald-600' : hpPct > 25 ? 'bg-amber-500' : 'bg-red-600'
-                  }`}
-                  style={{ width: `${hpPct}%` }}
-                />
-              </div>
-            </div>
-
-            {/* Witch MP or Thief Stamina */}
-            {hud.maxMp > 0 && (
-              <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-                <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums whitespace-nowrap">
-                  MP {hud.mp}
-                </span>
-                <div className="h-2 w-16 overflow-hidden rounded-sm bg-slate-200">
-                  <div className="h-full bg-blue-600 transition-[width] duration-75" style={{ width: `${mpPct}%` }} />
-                </div>
-              </div>
-            )}
-            {hud.maxStamina > 0 && (
-              <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-                <span className="font-mono text-xs font-semibold text-amber-800 tabular-nums whitespace-nowrap">
-                  ST {hud.stamina}
-                </span>
-                <div className="h-2 w-16 overflow-hidden rounded-sm bg-slate-200">
-                  <div className="h-full bg-amber-500 transition-[width] duration-75" style={{ width: `${stPct}%` }} />
-                </div>
-              </div>
-            )}
-
-            <span className="hidden lg:inline h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
-            <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 whitespace-nowrap shrink-0">
-              <span className="font-semibold text-slate-900">{BODY_CLASS_BASE[hud.bodyClass].label}</span>
-              <span aria-hidden="true">·</span>
-              <span>{hud.playerLayer === 'ground' ? (hud.isFlying ? '飛翔' : '地上') : '地中'}</span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                {hud.activeWeaponIcon && (
-                  <WeaponIconSvg iconType={hud.activeWeaponIcon} size={16} />
-                )}
-                {hud.activeWeaponName}
-                {hud.isCharging && (
-                  <span className="rounded bg-fuchsia-100 px-1 text-[10px] font-bold text-fuchsia-800">
-                    溜め {Math.round((hud.chargeRatio || 0) * 100)}%
+              {config.showGridHeaders && (
+                <>
+                  <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+                  <span className="whitespace-nowrap shrink-0 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 tabular-nums">
+                    {hud.cellLabel}
                   </span>
-                )}
-                {activeSlot && activeSlot.reloadLeft > 0 ? ` (リロード${activeSlot.reloadLeft}s)` : ''}
-                {activeSlot && activeSlot.magSize > 0 && activeSlot.reloadLeft === 0 ? ` [${activeSlot.magLeft}/${activeSlot.magSize}]` : ''}
-                {activeSlot && activeSlot.usesLeft !== null ? ` 残${activeSlot.usesLeft}` : ' ∞'}
-              </span>
-              {hud.overweightRatio > 0 && (
-                <span className="font-mono font-semibold text-red-700">
-                  重量超過!
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Ammo element selector */}
-            <div className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-100 p-0.5">
-              {(
-                [
-                  { el: 'blue', key: '1', label: '青', activeClass: 'bg-blue-600 text-white' },
-                  { el: 'black', key: '2', label: '黒', activeClass: 'bg-slate-900 text-white' },
-                  { el: 'yellow', key: '3', label: '黄', activeClass: 'bg-amber-500 text-slate-950' },
-                ] as Array<{ el: AmmoElement; key: string; label: string; activeClass: string }>
-              ).map((item) => (
-                <button
-                  key={item.el}
-                  type="button"
-                  onClick={() => engineRef.current?.setAmmoElement(item.el)}
-                  className={`whitespace-nowrap shrink-0 rounded px-2 py-1 font-mono text-xs font-medium transition-colors ${
-                    hud.ammoElement === item.el ? item.activeClass : 'text-slate-600 hover:bg-white'
-                  }`}
-                >
-                  {item.key}:{item.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Strictly disabled grey Save indicator during missions */}
-            <button
-              type="button"
-              disabled={inMission}
-              onClick={() => handleOpenMenu('crypto')}
-              className={`hidden sm:inline-flex whitespace-nowrap shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium ${
-                inMission
-                  ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                  : 'border border-blue-600 bg-blue-50 text-blue-800 hover:bg-blue-100'
-              }`}
-              title={inMission ? 'ミッション中はセーブできません' : 'セーブ画面を開く'}
-            >
-              {inMission ? 'セーブ不可' : 'セーブ'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleToggleFullscreen()}
-              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors"
-              title={isFullscreen ? 'フルスクリーンを解除' : 'フルスクリーン表示'}
-            >
-              {isFullscreen ? (
-                <>
-                  <Minimize2 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">解除</span>
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">全画面</span>
                 </>
               )}
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => handleOpenMenu('params')}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              メニュー
-            </button>
-          </div>
-        </header>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleOpenMenu('params')}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                メニュー
+              </button>
+            </div>
+          </header>
+        )}
 
         {/* Main Canvas Viewport */}
         <main className="relative flex-1 min-h-0 overflow-hidden bg-white">
@@ -1077,6 +944,18 @@ export default function App() {
             onContextMenu={(e) => engineRef.current?.handleContextMenu(e.nativeEvent)}
             className="block h-full w-full cursor-crosshair touch-none"
           />
+
+          {/* Touch-only floating menu button during missions (PC uses Esc) */}
+          {inMission && touchActive && (
+            <button
+              type="button"
+              onClick={() => handleOpenMenu('params')}
+              className="absolute top-3 left-3 z-20 inline-flex items-center gap-1 rounded-md border border-slate-300/90 bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-slate-800 shadow-sm hover:bg-white"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              メニュー
+            </button>
+          )}
 
           {/* Sniper Scope Active Badge (non-blocking indicator while holding attack) */}
           {hud.phase === 'PLAYING' && hud.snipeMode && (
@@ -1288,6 +1167,106 @@ export default function App() {
                 )}
               </div>
 
+              {/* Unified Bottom-Left Player Status Panel (HP / MP / ST / Class / Active Weapon) */}
+              <div className="w-80 rounded-md border border-slate-300 bg-white/95 px-2.5 py-2 shadow-sm backdrop-blur-[1px]">
+                <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-bold text-slate-900 shrink-0">
+                      {BODY_CLASS_BASE[hud.bodyClass].label}
+                    </span>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span className={`font-semibold shrink-0 ${hud.isFlying ? 'text-blue-700' : 'text-slate-600'}`}>
+                      {hud.playerLayer === 'ground' ? (hud.isFlying ? '飛翔' : '地上') : '地中'}
+                    </span>
+                    {hud.overweightRatio > 0 && (
+                      <span className="rounded bg-red-100 px-1 py-0.5 font-mono text-[10px] font-bold text-red-700 shrink-0">
+                        重量超過!
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[9px] text-slate-500 shrink-0">
+                    右:切替/長押リロード · Esc:メニュー
+                  </span>
+                </div>
+
+                {/* HP Bar */}
+                <div className="mt-1.5 flex items-center gap-2">
+                  <span className="w-6 font-mono text-[10px] font-bold text-slate-700">HP</span>
+                  <div className="h-2.5 flex-1 overflow-hidden rounded-sm bg-slate-200">
+                    <div
+                      className={`h-full transition-[width] duration-150 ${
+                        hpPct > 50 ? 'bg-emerald-600' : hpPct > 25 ? 'bg-amber-500' : 'bg-red-600'
+                      }`}
+                      style={{ width: `${hpPct}%` }}
+                    />
+                  </div>
+                  <span className="w-16 text-right font-mono text-[11px] font-semibold text-slate-900 tabular-nums">
+                    {hud.hp}/{hud.maxHp}
+                  </span>
+                </div>
+
+                {/* MP Bar (Witch) */}
+                {hud.maxMp > 0 && (
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="w-6 font-mono text-[10px] font-bold text-blue-700">MP</span>
+                    <div className="h-2 flex-1 overflow-hidden rounded-sm bg-slate-200">
+                      <div
+                        className="h-full bg-blue-600 transition-[width] duration-75"
+                        style={{ width: `${mpPct}%` }}
+                      />
+                    </div>
+                    <span className="w-16 text-right font-mono text-[10px] font-semibold text-blue-800 tabular-nums">
+                      {hud.mp}/{hud.maxMp}
+                    </span>
+                  </div>
+                )}
+
+                {/* ST Bar (Thief / Stamina classes) */}
+                {hud.maxStamina > 0 && (
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="w-6 font-mono text-[10px] font-bold text-amber-800">ST</span>
+                    <div className="h-2 flex-1 overflow-hidden rounded-sm bg-slate-200">
+                      <div
+                        className="h-full bg-amber-500 transition-[width] duration-75"
+                        style={{ width: `${stPct}%` }}
+                      />
+                    </div>
+                    <span className="w-16 text-right font-mono text-[10px] font-semibold text-amber-900 tabular-nums">
+                      {hud.stamina}/{hud.maxStamina}
+                    </span>
+                  </div>
+                )}
+
+                {/* Active Weapon Readout */}
+                <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-200/80 pt-1 text-[11px]">
+                  <span className="inline-flex min-w-0 items-center gap-1 font-semibold text-slate-900">
+                    {hud.activeWeaponIcon && (
+                      <WeaponIconSvg iconType={hud.activeWeaponIcon} size={14} />
+                    )}
+                    <span className="truncate">{hud.activeWeaponName}</span>
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-slate-700 tabular-nums">
+                    {hud.isCharging && (
+                      <span className="rounded bg-fuchsia-100 px-1 font-bold text-fuchsia-800">
+                        溜め {Math.round((hud.chargeRatio || 0) * 100)}%
+                      </span>
+                    )}
+                    {activeSlot && activeSlot.reloadLeft > 0 ? (
+                      <span className="rounded bg-amber-100 px-1 font-bold text-amber-900">
+                        リロード {activeSlot.reloadLeft}s
+                      </span>
+                    ) : activeSlot && activeSlot.magSize > 0 ? (
+                      <span className="font-semibold">
+                        [{activeSlot.magLeft}/{activeSlot.magSize}]
+                      </span>
+                    ) : null}
+                    <span>
+                      {activeSlot && activeSlot.usesLeft !== null ? `残${activeSlot.usesLeft}` : '∞'}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
               {hud.weaponSlots.length > 0 && (
                 <div className="pointer-events-auto flex flex-wrap items-center gap-1 max-w-xl">
                   {hud.weaponSlots.map((slot, idx) => (
@@ -1321,15 +1300,16 @@ export default function App() {
             </div>
           )}
 
-          {/* Bottom-right live minimap with easy show / translucent / hide toggle */}
+          {/* Bottom-right live minimap with click or M key toggle (表示 / 半透明 / 隠す) */}
           {minimapMode === 'hidden' ? (
             <button
               type="button"
               onClick={() => handleSetMinimapMode('solid')}
               className="absolute right-3 bottom-3 inline-flex items-center gap-1 rounded-md border border-slate-300/90 bg-white/85 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm hover:bg-white"
+              title="Mキーでも切替できます"
             >
               <MapIcon className="h-3.5 w-3.5" />
-              ミニマップ
+              ミニマップ (M)
             </button>
           ) : (
             <div
@@ -1338,7 +1318,7 @@ export default function App() {
               }`}
             >
               <div className="flex items-center justify-between gap-1 text-[10px]">
-                <span className="font-semibold text-slate-600">マップ</span>
+                <span className="font-semibold text-slate-600">マップ (M)</span>
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
@@ -1440,22 +1420,49 @@ export default function App() {
                   </p>
                 </div>
 
+                {envelope && (
+                  <button
+                    type="button"
+                    disabled={titleResumeBusy}
+                    onClick={() => {
+                      setTitleResumeBusy(true);
+                      void handleQuickLoadLocal().finally(() => setTitleResumeBusy(false));
+                    }}
+                    className="w-full rounded-md bg-blue-600 px-5 py-3.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 transition-colors"
+                  >
+                    <div>{titleResumeBusy ? '読み込み中...' : '続きから再開（この端末の自動セーブ）'}</div>
+                    <div className="mt-0.5 font-mono text-[10px] font-normal text-blue-100">
+                      最終保存: {new Date(envelope.savedAt).toLocaleString('ja-JP')}
+                    </div>
+                  </button>
+                )}
+
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <button
                     type="button"
                     onClick={handleNewGame}
-                    className="rounded-md bg-slate-900 px-5 py-3.5 text-sm font-bold text-white hover:bg-slate-800 transition-colors"
+                    className="rounded-md bg-slate-900 px-5 py-3 text-sm font-bold text-white hover:bg-slate-800 transition-colors"
                   >
                     NEW GAME
                   </button>
                   <button
                     type="button"
                     onClick={() => handleOpenMenu('crypto')}
-                    className="rounded-md border-2 border-blue-600 bg-blue-50 px-5 py-3.5 text-sm font-bold text-blue-900 hover:bg-blue-100 transition-colors"
+                    className="rounded-md border-2 border-blue-600 bg-blue-50 px-5 py-3 text-sm font-bold text-blue-900 hover:bg-blue-100 transition-colors"
                   >
-                    LOAD GAME
+                    テキストで読込
                   </button>
                 </div>
+
+                <label className="inline-flex items-center justify-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoSaveEnabled}
+                    onChange={(e) => handleToggleAutoSave(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-blue-600"
+                  />
+                  この端末のブラウザに自動セーブする
+                </label>
 
                 {/* Device Mode Selector (PC vs Smartphone/Tablet) */}
                 <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left space-y-2">
@@ -1750,18 +1757,10 @@ export default function App() {
         isFullscreen={isFullscreen}
         fsNote={fsNote}
         onToggleFullscreen={() => void handleToggleFullscreen()}
-        driveUser={driveUser}
-        driveAutoSync={profile.driveAutoSync !== false}
-        driveBusy={driveBusy}
-        driveStatus={driveStatus}
-        driveError={driveError}
-        driveLastSavedAt={driveLastSavedAt}
-        driveFileExists={driveFileExists}
-        onDriveSignIn={() => void handleDriveSignIn()}
-        onDriveSignOut={() => void handleDriveSignOut()}
-        onDriveSave={() => void handleDriveSave()}
-        onDriveLoad={() => void handleDriveLoad()}
-        onToggleDriveAutoSync={handleToggleDriveAutoSync}
+        autoSaveEnabled={autoSaveEnabled}
+        autoSaveStatus={autoSaveStatus}
+        onToggleAutoSave={handleToggleAutoSave}
+        onQuickLoadLocal={handleQuickLoadLocal}
       />
       </div>
     </div>

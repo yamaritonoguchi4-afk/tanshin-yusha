@@ -247,6 +247,9 @@ export class GameEngine {
   private mouseScreenX = 0;
   private mouseScreenY = 0;
   private mouseDownLeft = false;
+  private rightMouseDown = false;
+  private rightMouseHoldElapsed = 0;
+  private rightMouseReloadTriggered = false;
   private hasMouseMoved = false;
   private lastAimInput: 'mouse' | 'keyboard' = 'keyboard';
   private lastMouseClientX = -1;
@@ -336,6 +339,7 @@ export class GameEngine {
   // Deployed steel wire traps (Thief hold-and-move trap trails)
   private wireTraps: WireTrap[] = [];
   private activeWireTrap: WireTrap | null = null;
+  private activeWireSlotIndex = -1;
   private nextWireTrapId = 1;
   private wireLastStaminaDrained = false;
 
@@ -527,6 +531,7 @@ export class GameEngine {
     this.phase = next;
     this.keys.clear();
     this.mouseDownLeft = false;
+    this.resetRightMouse();
     if (next !== 'PLAYING') {
       this.isCharging = false;
       this.chargeElapsed = 0;
@@ -629,6 +634,7 @@ export class GameEngine {
     this.ammoPicker = null;
     this.keys.clear();
     this.mouseDownLeft = false;
+    this.resetRightMouse();
     this.operatorQueue = [];
     this.activeCallout = null;
     bgmFX.stop();
@@ -703,6 +709,7 @@ export class GameEngine {
     this.activeCallout = null;
     this.keys.clear();
     this.mouseDownLeft = false;
+    this.resetRightMouse();
 
     this.initLoadoutRuntime();
     this.buildTestRangeWorld();
@@ -731,6 +738,7 @@ export class GameEngine {
     this.particles = [];
     this.wireTraps = [];
     this.activeWireTrap = null;
+    this.activeWireSlotIndex = -1;
     this.isCharging = false;
     this.chargeElapsed = 0;
     this.initLoadoutRuntime();
@@ -771,6 +779,7 @@ export class GameEngine {
     this.ammoPicker = null;
     this.keys.clear();
     this.mouseDownLeft = false;
+    this.resetRightMouse();
     this.operatorQueue = [];
     this.activeCallout = null;
     bgmFX.stop();
@@ -791,6 +800,7 @@ export class GameEngine {
     this.particles = [];
     this.wireTraps = [];
     this.activeWireTrap = null;
+    this.activeWireSlotIndex = -1;
     this.tunnelCells.clear();
     this.holeCells.clear();
     this.deadWallKeys.clear();
@@ -1032,6 +1042,7 @@ export class GameEngine {
     this.ammoPicker = null;
     this.keys.clear();
     this.mouseDownLeft = false;
+    this.resetRightMouse();
     bgmFX.stop();
     this.recordAiLog('retreat', `S${this.currentStageId} hp=${Math.round(this.player.hp)}`, -0.008);
     // Retreat recovery: 20% individual roll for EVERY collected equipment drop!
@@ -1073,6 +1084,7 @@ export class GameEngine {
     this.particles = [];
     this.wireTraps = [];
     this.activeWireTrap = null;
+    this.activeWireSlotIndex = -1;
     this.tunnelCells.clear();
     this.holeCells.clear();
     this.missionLoot = [];
@@ -1145,7 +1157,8 @@ export class GameEngine {
     this.deadWallKeys.clear();
     this.rebuildSpatialHash();
     if (this.phaseKind === 'defense' && this.dataServer && this.dataServer.mode === 'defend') {
-      this.waveSpawnTimer = 5.0;
+      const defTier = this.getDefenseDistrictTier();
+      this.waveSpawnTimer = defTier === 0 ? 4.0 : 5.0;
       this.currentWave = 1;
       this.spawnDefenseWave(1);
       this.setNote(`防衛戦開始！サーバーから半径8マス以内を維持して90秒耐え抜こう`);
@@ -1865,6 +1878,17 @@ export class GameEngine {
     this.mouseScreenY = e.clientY - rect.top;
   };
 
+  private resetRightMouse(): void {
+    this.rightMouseDown = false;
+    this.rightMouseHoldElapsed = 0;
+    this.rightMouseReloadTriggered = false;
+  }
+
+  public clearPointerState(): void {
+    this.mouseDownLeft = false;
+    this.resetRightMouse();
+  }
+
   public handleMouseDown = (e: MouseEvent): void => {
     soundFX.unlock();
     bgmFX.unlock();
@@ -1872,15 +1896,26 @@ export class GameEngine {
     if (e.button === 0) {
       this.mouseDownLeft = true;
     } else if (e.button === 2) {
-      this.isCharging = false;
-      this.chargeElapsed = 0;
-      this.snipeMode = false;
-      this.cycleWeapon();
+      this.rightMouseDown = true;
+      this.rightMouseHoldElapsed = 0;
+      this.rightMouseReloadTriggered = false;
     }
   };
 
   public handleMouseUp = (e: MouseEvent): void => {
-    if (e.button === 0) this.mouseDownLeft = false;
+    if (e.button === 0) {
+      this.mouseDownLeft = false;
+    } else if (e.button === 2) {
+      const shouldSwitch =
+        this.rightMouseDown && !this.rightMouseReloadTriggered && this.phase === 'PLAYING';
+      this.resetRightMouse();
+      if (shouldSwitch) {
+        this.isCharging = false;
+        this.chargeElapsed = 0;
+        this.snipeMode = false;
+        this.cycleWeapon();
+      }
+    }
   };
 
   public handleContextMenu = (e: MouseEvent): void => {
@@ -1946,6 +1981,16 @@ export class GameEngine {
   }
 
   private update(dt: number): void {
+    if (this.rightMouseDown && !this.rightMouseReloadTriggered) {
+      this.rightMouseHoldElapsed += dt;
+      if (this.rightMouseHoldElapsed >= 0.30) {
+        this.rightMouseReloadTriggered = true;
+        this.isCharging = false;
+        this.chargeElapsed = 0;
+        this.snipeMode = false;
+        this.triggerManualReload();
+      }
+    }
     if (this.statusNoteTimer > 0) {
       this.statusNoteTimer -= dt;
     }
@@ -2168,7 +2213,7 @@ export class GameEngine {
       this.chargeElapsed = 0;
       this.snipeMode = false;
       this.chargeWeaponId = activeWeapon.id;
-      this.updateWireDeployment(dt, activeWeapon, attackHeld);
+      this.updateWireDeployment(dt, activeWeapon, activeSlot, attackHeld);
       this.attackWasHeld = attackHeld;
       return;
     } else if (this.activeWireTrap) {
@@ -2235,7 +2280,18 @@ export class GameEngine {
     return Math.max(25, Math.min(85, 50 * ratio));
   }
 
-  private updateWireDeployment(dt: number, weapon: WeaponDef, attackHeld: boolean): void {
+  private updateWireDeployment(
+    dt: number,
+    weapon: WeaponDef,
+    slot: {
+      weaponId: string;
+      magLeft: number;
+      reloadLeft: number;
+      usesLeft: number | null;
+      fireCooldown: number;
+    },
+    attackHeld: boolean
+  ): void {
     const canDeployHere = this.player.layer === 'ground' && !this.player.isFlying;
     const drainPerSec = this.getWireStaminaPerSec(weapon);
 
@@ -2243,14 +2299,18 @@ export class GameEngine {
       if (this.activeWireTrap) {
         this.finalizeActiveWireTrap();
         if (attackHeld && this.player.stamina <= 0.5) {
-          this.setNote('スタミナ切れ — 鋼線の設置を終了しました');
+          this.setNote('スタミナ切れ — 鋼線を設置してリロードに入りました');
         }
       }
       return;
     }
 
-    // Start a fresh wire stroke when holding attack
+    // Start a fresh wire stroke when holding attack (only if NOT reloading / on cooldown / empty)
     if (!this.activeWireTrap) {
+      if (slot.reloadLeft > 0 || slot.fireCooldown > 0) return;
+      if (weapon.magSize > 0 && slot.magLeft <= 0) return;
+      if (slot.usesLeft !== null && slot.usesLeft <= 0) return;
+
       const armor = getArmorById(this.profile.equippedArmorId);
       const researchPct = getResearchBonusPct(this.profile.ownedWeapons[weapon.id] || 0);
       const finalDamage = Math.max(
@@ -2273,9 +2333,10 @@ export class GameEngine {
         knockback: weapon.knockback,
       };
       this.activeWireTrap = trap;
+      this.activeWireSlotIndex = this.activeSlotIndex;
       this.wireTraps.push(trap);
       this.wireLastStaminaDrained = true;
-      this.setNote(`鋼線を設置中（持続20秒 / 威力${finalDamage} / 空中無効・自分も接触注意）`);
+      this.setNote(`鋼線を設置中（持続20秒 / 威力${finalDamage} / 離すかスタミナ切れでリロード）`);
       return;
     }
 
@@ -2283,25 +2344,25 @@ export class GameEngine {
     const last = trap.points[trap.points.length - 1];
     const moved = Math.hypot(this.player.x - last.x, this.player.y - last.y);
 
-    // Pause regen while holding wire spool; drain stamina while moving/laying wire
+    // Continuously drain stamina while holding deployment so a single wire can never be held forever
     this.wireLastStaminaDrained = true;
-    if (moved > 0.02) {
-      this.player.stamina = Math.max(0, this.player.stamina - drainPerSec * dt);
-      if (moved >= WIRE_POINT_SPACING) {
-        trap.points.push({ x: this.player.x, y: this.player.y });
-        trap.life = WIRE_TRAP_DURATION_SEC;
-        this.spawnParticles(this.player.x, this.player.y, '#cbd5e1', 2);
-      }
-      if (this.player.stamina <= 0.5) {
-        this.finalizeActiveWireTrap();
-        this.setNote('スタミナ切れ — 鋼線の設置を終了しました');
-      }
+    this.player.stamina = Math.max(0, this.player.stamina - drainPerSec * dt);
+    if (moved >= WIRE_POINT_SPACING && trap.points.length < 32) {
+      trap.points.push({ x: this.player.x, y: this.player.y });
+      trap.life = WIRE_TRAP_DURATION_SEC;
+      this.spawnParticles(this.player.x, this.player.y, '#cbd5e1', 2);
+    }
+    if (this.player.stamina <= 0.5) {
+      this.finalizeActiveWireTrap();
+      this.setNote('スタミナ切れ — 鋼線を設置してリロードに入りました');
     }
   }
 
   private finalizeActiveWireTrap(): void {
     const trap = this.activeWireTrap;
+    const slotIdx = this.activeWireSlotIndex;
     this.activeWireTrap = null;
+    this.activeWireSlotIndex = -1;
     if (!trap) return;
     // If tapped/barely moved, lay a short perpendicular tripwire across current facing angle
     if (trap.points.length === 1) {
@@ -2317,6 +2378,22 @@ export class GameEngine {
     trap.life = WIRE_TRAP_DURATION_SEC;
     trap.maxLife = WIRE_TRAP_DURATION_SEC;
     trap.playerInside = true; // Remains safe until player steps off once!
+
+    // Always consume 1 round and start per-use reload on the deploying wire slot!
+    const slot = slotIdx >= 0 ? this.weaponSlots[slotIdx] : this.weaponSlots[this.activeSlotIndex];
+    if (slot) {
+      const w = getWeaponById(slot.weaponId);
+      if (w.archetype === 'wire') {
+        slot.magLeft = 0;
+        slot.fireCooldown = Math.max(0.15, w.fireCooldown);
+        slot.reloadLeft = Math.max(0.5, w.reloadTime > 0 ? w.reloadTime : 4.5);
+        if (slot.usesLeft !== null && slot.usesLeft < 9000) {
+          slot.usesLeft = Math.max(0, slot.usesLeft - 1);
+        }
+        this.shotsFired++;
+        this.setNote(`鋼線設置完了 — リロード ${slot.reloadLeft.toFixed(1)}s`);
+      }
+    }
     soundFX.hit();
   }
 
@@ -3230,7 +3307,7 @@ export class GameEngine {
 
     type DefArchetype = 'normal' | 'sword' | 'gun' | 'fast' | 'shield' | 'sniper' | 'steady';
     const poolByTier: Record<number, DefArchetype[]> = {
-      0: ['normal', 'normal', 'sword'], // 3: 沖縄 — 歩兵・近接のみ
+      0: ['normal'], // 3: 沖縄 — 歩兵のみ・飛び道具なし
       1: ['normal', 'sword', 'gun', 'gun'], // 13: 九州 — 歩兵・ハンドガン混合
       2: ['normal', 'sword', 'gun', 'fast', 'fast'], // 23: 中国 — 高速型まじり
       3: ['normal', 'gun', 'fast', 'shield', 'shield'], // 33: 四国 — 盾など高耐久まじり
@@ -3241,10 +3318,10 @@ export class GameEngine {
       8: ['fast', 'fast', 'shield', 'sniper', 'sniper', 'steady'], // 83: 関東 — 高難度混成
       9: ['shield', 'shield', 'sniper', 'sniper', 'fast', 'fast', 'steady', 'steady'], // 93: 東京 — フル編成最高難度
     };
-    const countByTier = [3, 4, 4, 5, 5, 6, 6, 7, 8, 9];
+    const countByTier = [1, 4, 4, 5, 5, 6, 6, 7, 8, 9];
     const pool = poolByTier[tier] || poolByTier[0];
     const baseCount = countByTier[tier] ?? 4;
-    const count = baseCount + (waveNum >= 10 ? 1 : 0);
+    const count = tier === 0 ? 1 : baseCount + (waveNum >= 10 ? 1 : 0);
 
     const sides = [
       { dx: 0, dy: -1 },
@@ -3253,17 +3330,28 @@ export class GameEngine {
       { dx: -1, dy: 0 },
     ];
     const ds = this.dataServer;
+    const normalMoveSpeed = getEffectiveRoleStats('normal').speed * 1.05;
 
     for (let i = 0; i < count; i++) {
       const arch = pool[(waveNum + i * 2) % pool.length];
       const side = sides[(i + waveNum) % 4];
-      const spread = (Math.random() - 0.5) * 8;
-      const dist = 11.5 + Math.random() * 4.5;
+      const spread =
+        tier === 0
+          ? waveNum === 1
+            ? 0
+            : (Math.random() - 0.5) * 6
+          : (Math.random() - 0.5) * 8;
+      // Tier 0 (Stage 3): spawn outside the 8-tile ring so the 1st enemy enters around 3.0s
+      const dist =
+        tier === 0
+          ? 8.0 + normalMoveSpeed * 3.0 + (waveNum === 1 ? 0 : Math.random() * 1.2)
+          : 11.5 + Math.random() * 4.5;
       let ex = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.x + side.dx * dist + (side.dy !== 0 ? spread : 0)));
       let ey = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.y + side.dy * dist + (side.dx !== 0 ? spread : 0)));
       if (this.isWallAt(Math.floor(ex), Math.floor(ey))) {
-        ex = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.x + side.dx * 9.5));
-        ey = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.y + side.dy * 9.5));
+        const fallbackDist = tier === 0 ? Math.max(10.5, 8.0 + normalMoveSpeed * 1.5) : 9.5;
+        ex = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.x + side.dx * fallbackDist));
+        ey = Math.max(3.5, Math.min(MAP_SIZE - 3.5, ds.y + side.dy * fallbackDist));
       }
 
       const role: EnemyRole =
@@ -3470,7 +3558,7 @@ export class GameEngine {
 
         this.waveSpawnTimer -= dt;
         if (this.waveSpawnTimer <= 0 && ds.progress < ds.targetTime) {
-          this.waveSpawnTimer = 5.0;
+          this.waveSpawnTimer = this.getDefenseDistrictTier() === 0 ? 4.0 : 5.0;
           this.currentWave++;
           this.spawnDefenseWave(this.currentWave);
           this.setNote(`防衛ウェーブ ${this.currentWave} 出現！`);

@@ -521,7 +521,6 @@ export interface PlayerProfile {
   hiddenBalanceBias?: number; // Secretly tuned by Okinawa AI operator from collected logs
   touchControls?: TouchControlConfig;
   stageScores?: Record<number, StageScoreRecord>;
-  driveAutoSync?: boolean;
   /** Enemy keys (`role:homeLayer`) defeated at least once, unlocked for player DPS test room. */
   defeatedEnemyKeys?: string[];
 }
