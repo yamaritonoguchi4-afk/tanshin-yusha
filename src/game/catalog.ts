@@ -199,6 +199,7 @@ const ARCHETYPE_ALLOWED_CLASSES: Partial<Record<string, BodyClass[]>> = {
   mine: ['thief'],
   wire: ['thief'],
   wire_orange: ['thief'],
+  knife: ['thief'],
   shield: ['tank'],
   shuriken: ['knight', 'thief'],
 };

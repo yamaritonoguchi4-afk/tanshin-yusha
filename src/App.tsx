@@ -365,6 +365,13 @@ export default function App() {
 
       let isNewBest = false;
       if (result.outcome === 'VICTORY') {
+        if ((result.maxHpBonusEarned || 0) > 0) {
+          updatedProfile = {
+            ...updatedProfile,
+            permanentMaxHpBonus:
+              (updatedProfile.permanentMaxHpBonus || 0) + (result.maxHpBonusEarned || 0),
+          };
+        }
         if (!updatedProfile.clearedStageIds.includes(result.stageId)) {
           updatedProfile = {
             ...updatedProfile,
@@ -1675,6 +1682,21 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                {missionResult && (missionResult.maxHpBonusEarned || 0) > 0 && (
+                  <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-900 flex items-center justify-between">
+                    <span>恒久 最大HPドロップ獲得（全職共通・タンクは×2）</span>
+                    <span className="font-mono text-rose-700">+{missionResult.maxHpBonusEarned}個</span>
+                  </div>
+                )}
+                {missionResult &&
+                  missionResult.outcome !== 'VICTORY' &&
+                  (missionResult.maxHpBonusDiscarded || 0) > 0 && (
+                    <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 flex items-center justify-between">
+                      <span>未クリアのため今回取得の最大HPドロップを破棄</span>
+                      <span className="font-mono line-through">+{missionResult.maxHpBonusDiscarded}個</span>
+                    </div>
+                  )}
 
                 {missionResult && missionResult.entries.length > 0 && (
                   <div className="max-h-48 overflow-y-auto rounded-md border border-slate-200 divide-y divide-slate-100 sheet-scroll">

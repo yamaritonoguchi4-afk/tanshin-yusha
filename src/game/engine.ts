@@ -331,6 +331,7 @@ export class GameEngine {
   private dialoguesCollected = 0;
   private dialogueTotal = 0;
   private npcKills = 0;
+  private missionMaxHpPickups = 0;
   private missionElapsedSec = 0;
   private shotsFired = 0;
   private damageTaken = 0;
@@ -362,6 +363,7 @@ export class GameEngine {
   private knifeDashDamage = 0;
   private knifeDashElement: HitElement = 'black';
   private knifeDashRange = 1.65;
+  private swordSwingDir: 1 | -1 = 1;
 
   // Verification stats
   private verification: VerificationStats = this.createEmptyVerification();
@@ -761,6 +763,7 @@ export class GameEngine {
     this.activeWireSlotIndex = -1;
     this.knifeDashTimer = 0;
     this.knifeDashHitIds.clear();
+    this.missionMaxHpPickups = 0;
     this.isCharging = false;
     this.chargeElapsed = 0;
     this.initLoadoutRuntime();
@@ -825,6 +828,7 @@ export class GameEngine {
     this.activeWireSlotIndex = -1;
     this.knifeDashTimer = 0;
     this.knifeDashHitIds.clear();
+    this.missionMaxHpPickups = 0;
     this.tunnelCells.clear();
     this.holeCells.clear();
     this.deadWallKeys.clear();
@@ -1074,14 +1078,22 @@ export class GameEngine {
       ...entry,
       recovered: Math.random() < 0.2,
     }));
+    const discardedHp = this.missionMaxHpPickups;
+    this.missionMaxHpPickups = 0;
     this.phase = 'RETREAT';
     this.onMissionEnd?.({
       outcome: 'RETREAT',
       stageId: this.currentStageId,
       recoveryRatePct: 20,
       entries,
+      maxHpBonusEarned: 0,
+      maxHpBonusDiscarded: discardedHp,
     });
-    this.setNote('撤退完了（ドロップ回収率20%で個別抽選しました）');
+    this.setNote(
+      discardedHp > 0
+        ? `撤退完了（装備回収率20% / 今回取得の体力+${discardedHp}個は破棄）`
+        : '撤退完了（ドロップ回収率20%で個別抽選しました）'
+    );
     this.emitHud();
   }
 
@@ -1135,6 +1147,7 @@ export class GameEngine {
     this.dialoguesCollected = 0;
     this.dialogueTotal = this.npcs.filter((n) => Boolean(n.bonusPoints)).length;
     this.npcKills = 0;
+    this.missionMaxHpPickups = 0;
     this.dataServer = world.dataServer ? { ...world.dataServer } : null;
     this.waveConfig = { ...world.waveConfig };
     this.currentWave = 1;
@@ -2761,12 +2774,16 @@ export class GameEngine {
     if (this.phase !== 'PLAYING') return;
     bgmFX.stop();
     this.recordAiLog('defeat', `DEFENSE_LOCK S${this.currentStageId}`, -0.01);
+    const discardedHp = this.missionMaxHpPickups;
+    this.missionMaxHpPickups = 0;
     this.phase = 'GAME_OVER';
     this.onMissionEnd?.({
       outcome: 'GAME_OVER',
       stageId: this.currentStageId,
       recoveryRatePct: 0,
       entries: this.missionLoot.map((m) => ({ ...m, recovered: false })),
+      maxHpBonusEarned: 0,
+      maxHpBonusDiscarded: discardedHp,
     });
     this.setNote(message);
     this.emitHud();
@@ -2976,6 +2993,17 @@ export class GameEngine {
         return;
       }
       soundFX.melee();
+      const isSword = weapon.archetype === 'sword';
+      // Each sword variant has a distinct sector half-angle so sector area (r² * θ) varies per sword
+      const swordHalfByVariant = [0.75, 0.55, 1.18, 0.48, 1.02];
+      const meleeConeHalf = isSword
+        ? swordHalfByVariant[weapon.variantIndex] ?? 0.75
+        : weapon.archetype === 'hammer' || weapon.archetype === 'greatsword'
+        ? 0.92
+        : 0.72;
+      if (isSword) {
+        this.swordSwingDir = this.swordSwingDir === 1 ? -1 : 1;
+      }
       this.slashes.push({
         x: this.player.x,
         y: this.player.y,
@@ -2983,9 +3011,12 @@ export class GameEngine {
         range: finalRange,
         element,
         layer: this.player.layer,
-        life: 0.16,
-        maxLife: 0.16,
-        kind: 'slash',
+        life: isSword ? 0.11 : 0.16,
+        maxLife: isSword ? 0.11 : 0.16,
+        kind: isSword ? 'sector' : 'slash',
+        halfAngle: meleeConeHalf,
+        followPlayer: isSword,
+        swingDir: this.swordSwingDir,
       });
       const near = this.spatialHash.queryRadius(
         this.player.x,
@@ -2999,15 +3030,13 @@ export class GameEngine {
         const dist = Math.hypot(e.x - this.player.x, e.y - this.player.y);
         if (dist > finalRange + e.radius) continue;
         const ang = Math.atan2(e.y - this.player.y, e.x - this.player.x);
-        const coneHalf = weapon.archetype === 'hammer' || weapon.archetype === 'greatsword' ? 0.92 : 0.72;
-        if (Math.abs(angleDiff(this.player.angle, ang)) > coneHalf) continue;
+        if (Math.abs(angleDiff(this.player.angle, ang)) > meleeConeHalf) continue;
         const hit = this.applyPlayerHitToEnemy(e, finalDamage, element, this.player.x, this.player.y, e.x, e.y, finalKnockback);
         if (hit && finalKnockback !== 0) {
           this.applyKnockback(e, this.player.x, this.player.y, finalKnockback);
         }
       }
       // Melee attacks (sword, greatsword, dagger, hammer, spear, etc.) kill NPCs in 1 hit
-      const meleeConeHalf = weapon.archetype === 'hammer' || weapon.archetype === 'greatsword' ? 0.92 : 0.72;
       for (let ni = 0; ni < this.npcs.length; ni++) {
         const npc = this.npcs[ni];
         if (npc.alive === false) continue;
@@ -3446,6 +3475,8 @@ export class GameEngine {
       `S${this.currentStageId} score=${score.totalScore} rank=${score.rank} kills=${this.player.kills}`,
       0.01
     );
+    const earnedHp = this.testRangeConfig ? 0 : this.missionMaxHpPickups;
+    this.missionMaxHpPickups = 0;
     this.phase = 'VICTORY';
     this.onMissionEnd?.({
       outcome: 'VICTORY',
@@ -3453,6 +3484,7 @@ export class GameEngine {
       recoveryRatePct: 100,
       entries: this.missionLoot.map((m) => ({ ...m, recovered: true })),
       score,
+      maxHpBonusEarned: earnedHp,
     });
     this.setNote(`${message}（ランク ${score.rank} / ${score.totalScore}pt）`);
     this.emitHud();
@@ -4420,12 +4452,16 @@ export class GameEngine {
       }
       bgmFX.stop();
       this.recordAiLog('defeat', `S${this.currentStageId} kills=${this.player.kills}`, -0.01);
+      const discardedHp = this.missionMaxHpPickups;
+      this.missionMaxHpPickups = 0;
       this.phase = 'GAME_OVER';
       this.onMissionEnd?.({
         outcome: 'GAME_OVER',
         stageId: this.currentStageId,
         recoveryRatePct: 0,
         entries: this.missionLoot.map((m) => ({ ...m, recovered: false })),
+        maxHpBonusEarned: 0,
+        maxHpBonusDiscarded: discardedHp,
       });
       this.setNote('HPが0になりました — 拠点へ戻って再挑戦できます');
       this.emitHud();
@@ -4696,13 +4732,23 @@ export class GameEngine {
           this.hitMarkers.push({ x: d.x, y: d.y - 0.35, text: d.equipment.name, color: '#7c3aed', life: 1.0, maxLife: 1.0 });
           this.setNote(`装備獲得候補: ${d.equipment.name}（撤退時回収率20%）`);
         } else if (d.type === 'max_hp') {
-          this.player.maxHp += 1;
-          this.player.hp += 1;
-          this.profile.permanentMaxHpBonus += 1;
+          const hpGain = this.profile.bodyClass === 'tank' ? 2 : 1;
+          this.player.maxHp += hpGain;
+          this.player.hp += hpGain;
+          this.missionMaxHpPickups += 1;
           this.verification.maxHpPickups++;
           soundFX.pickup(true);
-          this.hitMarkers.push({ x: d.x, y: d.y - 0.3, text: '最大HP +1', color: '#be123c', life: 0.9, maxLife: 0.9 });
-          this.setNote(`最大HP永続+1 を取得（最大HP: ${this.player.maxHp}）`);
+          this.hitMarkers.push({
+            x: d.x,
+            y: d.y - 0.3,
+            text: `最大HP +${hpGain}`,
+            color: '#be123c',
+            life: 0.9,
+            maxLife: 0.9,
+          });
+          this.setNote(
+            `最大HP +${hpGain} を取得（今回 ${this.missionMaxHpPickups}個・クリアで恒久反映 / 失敗時は破棄）`
+          );
         } else {
           const pct = d.healPercent || 2;
           const heal = Math.max(1, Math.round((this.player.maxHp * pct) / 100));
@@ -5662,6 +5708,51 @@ export class GameEngine {
         ctx.globalAlpha = alpha * 0.85;
         ctx.strokeStyle = s.element === 'none' ? '#a21caf' : '#ea580c';
         ctx.lineWidth = 2.5;
+        ctx.stroke();
+      } else if (s.kind === 'sector') {
+        const px = originX + (s.followPlayer ? this.player.x : s.x) * cellPx;
+        const py = originY + (s.followPlayer ? this.player.y : s.y) * cellPx;
+        const rPx = Math.max(8, s.range * cellPx);
+        const half = s.halfAngle ?? 0.75;
+        const startAng = s.angle - half;
+        const endAng = s.angle + half;
+        const color = getElementColor(s.element);
+
+        // Filled pie-slice sector anchored directly at the player unit
+        const grad = ctx.createRadialGradient(px, py, 2, px, py, rPx);
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+        grad.addColorStop(0.65, color);
+        grad.addColorStop(1, color);
+
+        ctx.globalAlpha = alpha * 0.48;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.arc(px, py, rPx, startAng, endAng);
+        ctx.closePath();
+        ctx.fill();
+
+        // Crisp sector perimeter
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.arc(px, py, rPx, startAng, endAng);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Swinging blade line sweeping across the sector during the attack
+        const progress = 1 - alpha;
+        const dir = s.swingDir ?? 1;
+        const bladeAng = dir === 1 ? startAng + (endAng - startAng) * progress : endAng - (endAng - startAng) * progress;
+        ctx.globalAlpha = Math.min(1, alpha * 1.15);
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(bladeAng) * rPx, py + Math.sin(bladeAng) * rPx);
         ctx.stroke();
       } else {
         ctx.globalAlpha = alpha * 0.7;

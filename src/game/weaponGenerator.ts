@@ -254,7 +254,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     categoryLabel: '近接',
     defaultElement: 'black',
     baseDamage: 48,
-    range: 2.1,
+    range: 1.05,
     bulletSpeed: 0,
     fireCooldown: 0.1,
     reloadTime: 0,
@@ -264,7 +264,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     knockback: 0,
     chargeTime: 0.6,
     chargeEffect: 'power_range',
-    chargeDescription: '溜めで斬撃威力と間合いを拡大',
+    chargeDescription: '溜めで扇形斬撃の威力とリーチを拡大',
     mpCost: 0,
     weight: 4,
     // Light sub (0.5x weight * 0.5x light-cut) * short-range (1.45x) => ~0.36x baseline
@@ -273,7 +273,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     isMelee: true,
     spreadCount: 1,
     spreadAngle: 0,
-    baseDesc: '高周波粒子を纏う未来剣。溜め斬りでリーチと威力が上昇。',
+    baseDesc: 'ユニット密着の扇形斬撃。剣の型によって扇形の広さ（面積）が異なる。',
     unlockFirst: true,
   },
   {
@@ -621,7 +621,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     weight: 2,
     // Ultra-light (0.25x weight * 0.45x light-cut) * very short-range (1.65x) => ~0.19x baseline (~13 DPS)
     dpsRoleMult: 0.74,
-    allowedClasses: ['knight', 'thief', 'witch'],
+    allowedClasses: ['thief'],
     isMelee: true,
     spreadCount: 1,
     spreadAngle: 0,

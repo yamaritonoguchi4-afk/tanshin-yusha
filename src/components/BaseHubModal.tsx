@@ -445,6 +445,11 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
           </h1>
           <span className="font-mono text-xs text-slate-600 tabular-nums">
             {classMeta.label} · HP {maxHp}
+            {profile.permanentMaxHpBonus > 0 && (
+              <span className="ml-1 font-semibold text-rose-700">
+                (永続+{profile.permanentMaxHpBonus}個)
+              </span>
+            )}
             {profile.bodyClass === 'witch' ? ' · MP 500' : ''}
             {profile.bodyClass === 'thief' ? ' · ST 100' : ''}
             {' · '}

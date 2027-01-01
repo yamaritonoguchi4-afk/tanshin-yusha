@@ -399,6 +399,8 @@ export interface MissionResult {
   entries: MissionLootEntry[];
   score?: ScoreBreakdown;
   isNewBest?: boolean;
+  maxHpBonusEarned?: number;
+  maxHpBonusDiscarded?: number;
 }
 
 export interface AmmoPickerState {
@@ -421,8 +423,11 @@ export interface SlashEffect {
   layer: PlayerLayer;
   life: number;
   maxLife: number;
-  kind?: 'slash' | 'laser' | 'blast' | 'wire';
+  kind?: 'slash' | 'sector' | 'laser' | 'blast' | 'wire';
   width?: number;
+  halfAngle?: number;
+  followPlayer?: boolean;
+  swingDir?: 1 | -1;
 }
 
 export interface HitMarker {
