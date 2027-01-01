@@ -1,5 +1,6 @@
 import {
   ARMOR_CATALOG,
+  canClassEquipWeapon,
   DroppedEquipment,
   getArmorById,
   getResearchBonusPct,
@@ -67,10 +68,10 @@ export function normalizeProfile(raw?: Partial<PlayerProfile> | null): PlayerPro
   const equippedWeaponIds = rawWeapons.filter((id) => {
     if (!ownedWeapons[id]) return false;
     const w = getWeaponById(id);
-    return w.allowedClasses.includes(bodyClass);
+    return canClassEquipWeapon(w, bodyClass);
   });
   if (equippedWeaponIds.length === 0) {
-    const fallbackW = WEAPON_CATALOG.find((w) => w.allowedClasses.includes(bodyClass) && ownedWeapons[w.id]);
+    const fallbackW = WEAPON_CATALOG.find((w) => canClassEquipWeapon(w, bodyClass) && ownedWeapons[w.id]);
     equippedWeaponIds.push(fallbackW ? fallbackW.id : 'handgun');
   }
 
@@ -122,6 +123,9 @@ export function normalizeProfile(raw?: Partial<PlayerProfile> | null): PlayerPro
     stageScores:
       raw.stageScores && typeof raw.stageScores === 'object' ? { ...raw.stageScores } : {},
     driveAutoSync: typeof raw.driveAutoSync === 'boolean' ? raw.driveAutoSync : true,
+    defeatedEnemyKeys: Array.isArray(raw.defeatedEnemyKeys)
+      ? Array.from(new Set(raw.defeatedEnemyKeys.filter((k): k is string => typeof k === 'string')))
+      : [],
   };
 }
 
@@ -161,11 +165,11 @@ export function switchProfileBodyClass(profile: PlayerProfile, nextClass: BodyCl
     ARMOR_CATALOG.find((a) => a.bodyClass === nextClass)!;
 
   const validWeapons = profile.equippedWeaponIds.filter((id) =>
-    getWeaponById(id).allowedClasses.includes(nextClass)
+    canClassEquipWeapon(getWeaponById(id), nextClass)
   );
   if (validWeapons.length === 0) {
     const starter = WEAPON_CATALOG.find(
-      (w) => w.allowedClasses.includes(nextClass) && profile.ownedWeapons[w.id]
+      (w) => canClassEquipWeapon(w, nextClass) && profile.ownedWeapons[w.id]
     );
     validWeapons.push(starter ? starter.id : 'handgun');
   }

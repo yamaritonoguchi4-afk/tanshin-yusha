@@ -522,6 +522,8 @@ export interface PlayerProfile {
   touchControls?: TouchControlConfig;
   stageScores?: Record<number, StageScoreRecord>;
   driveAutoSync?: boolean;
+  /** Enemy keys (`role:homeLayer`) defeated at least once, unlocked for player DPS test room. */
+  defeatedEnemyKeys?: string[];
 }
 
 export interface GameConfig {
@@ -656,7 +658,25 @@ export interface HudSnapshot {
   mpUsed?: number;
   alertsTriggered?: number;
   kills?: number;
+  isTestRange?: boolean;
+  testRangeTargetLabel?: string;
+  testRangeTotalDmg?: number;
+  testRangeElapsedSec?: number;
+  testRangeDps?: number;
+  testRangeKills?: number;
+  testRangeTargetMove?: boolean;
   verification: VerificationStats;
+}
+
+export interface TestRangeConfig {
+  bodyClass: BodyClass;
+  armorId: string;
+  weaponIds: string[];
+  specialId: string | null;
+  targetKey: string;
+  enemyMultiplier: number;
+  targetMove: boolean;
+  sourceTab?: 'creator_weapons' | 'player_hub';
 }
 
 export interface SavePayload {

@@ -1,15 +1,18 @@
 import { soundFX } from './audio';
 import { bgmFX } from './bgm';
 import {
+  canClassEquipWeapon,
+  getAllEffectiveWeapons,
   getArmorById,
   getResearchBonusPct,
   getSpecialById,
   getWeaponById,
   rollEquipmentDrop,
   STAGE_CATALOG,
+  TIER_DEFS,
 } from './catalog';
 import { getCustomMap } from './editorStore';
-import { generateAntNestWorld, generateWorldFromCustomMap, getEffectiveRoleStats } from './mapGen';
+import { createEnemyParts, generateAntNestWorld, generateWorldFromCustomMap, getEffectiveRoleStats } from './mapGen';
 import {
   areOperatorsUnlocked,
   createOperatorCallout,
@@ -25,6 +28,7 @@ import {
   normalizeProfile,
 } from './profile';
 import { SpatialHash } from './spatialHash';
+import { ALL_ENEMY_TEST_TARGETS, getEnemyDefeatKey, IMMORTAL_DUMMY_TARGET } from './weaponStats';
 import {
   AMBUSH_WARNING_SECONDS,
   AmmoElement,
@@ -63,6 +67,7 @@ import {
   SPEEDS,
   StagePhaseKind,
   START_CELL,
+  TestRangeConfig,
   TURN_SMOOTH_DURATION,
   VerificationStats,
   WaveConfig,
@@ -134,6 +139,40 @@ function getElementColor(el: HitElement): string {
   return '#ca8a04';
 }
 
+interface WireTrap {
+  id: number;
+  damage: number;
+  element: HitElement;
+  points: Array<{ x: number; y: number }>;
+  life: number;
+  maxLife: number;
+  hitEnemyIds: Set<number>;
+  playerInside: boolean;
+  knockback: number;
+}
+
+const WIRE_TRAP_DURATION_SEC = 20.0;
+const WIRE_POINT_SPACING = 0.36;
+const WIRE_HIT_RADIUS = 0.24;
+
+function distPointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= 1e-8) return Math.hypot(px - ax, py - ay);
+  let t = ((px - ax) * vx + (py - ay) * vy) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+}
+
 export class GameEngine {
   private mainCanvas: HTMLCanvasElement;
   private minimapCanvas: HTMLCanvasElement | null = null;
@@ -141,6 +180,7 @@ export class GameEngine {
   private onHudUpdate: (snap: HudSnapshot) => void;
   private onAutoSave: (payload: SavePayload, reason: string) => void;
   private onMissionEnd?: (result: MissionResult) => void;
+  private onEnemyDefeated?: (key: string) => void;
 
   public config: GameConfig;
   private phase: GamePhase = 'TITLE';
@@ -285,6 +325,20 @@ export class GameEngine {
   private alertsTriggered = 0;
   private bossVolleyCount = 0;
 
+  // Live playable multi-weapon test range state (does not mutate real player save)
+  private testRangeConfig: TestRangeConfig | null = null;
+  private savedRealProfile: PlayerProfile | null = null;
+  private testRangeElapsed = 0;
+  private testRangeTotalDmg = 0;
+  private testRangeKills = 0;
+  private testRangeRespawnTimer = 0;
+
+  // Deployed steel wire traps (Thief hold-and-move trap trails)
+  private wireTraps: WireTrap[] = [];
+  private activeWireTrap: WireTrap | null = null;
+  private nextWireTrapId = 1;
+  private wireLastStaminaDrained = false;
+
   // Verification stats
   private verification: VerificationStats = this.createEmptyVerification();
 
@@ -320,6 +374,10 @@ export class GameEngine {
 
     this.initLoadoutRuntime();
     this.resetWorld(this.seed);
+  }
+
+  public setOnEnemyDefeated(cb: (key: string) => void): void {
+    this.onEnemyDefeated = cb;
   }
 
   public getProfile(): PlayerProfile {
@@ -488,6 +546,11 @@ export class GameEngine {
   }
 
   public startMission(stageId = 1): void {
+    if (this.testRangeConfig && this.savedRealProfile) {
+      this.profile = this.savedRealProfile;
+      this.savedRealProfile = null;
+      this.testRangeConfig = null;
+    }
     soundFX.unlock();
     bgmFX.unlock();
     const custom = getCustomMap(stageId);
@@ -526,7 +589,7 @@ export class GameEngine {
         : phaseInfo.phase === 'intel'
         ? `情報収集任務です。住民の声に耳を傾けつつ、隠れてサーバーへ近づいてください。`
         : phaseInfo.phase === 'defense'
-        ? `データ転送開始！完了までデータセンター前を守り抜いてください！`
+        ? `防衛戦開始！サーバーから半径8マス以内を維持して90秒間守り抜いてください！（爆発物の巻き込み注意）`
         : phaseInfo.phase === 'assault_kill_wave' || phaseInfo.phase === 'assault_timed_wave'
         ? `強襲警戒！全敵がこちらへ向かってきます。四方からの増援に注意して！`
         : `${region.themeLabel}エリアへ突入しました。市民の安全と装備バランス、大丈夫ですか？`,
@@ -538,7 +601,7 @@ export class GameEngine {
       phaseInfo.phase === 'intel'
         ? `【戦術情報】情報収集フェーズ。撃破数が少ないほど高評価（潜入ボーナス）。`
         : phaseInfo.phase === 'defense'
-        ? `【戦術情報】防衛戦。エリア内で転送率100%に到達すれば作戦完了。`
+        ? `【戦術情報】防衛戦。半径8マス以内・敵接触と爆発物の爆風を防ぎつつ90秒耐久でクリア（ロック100%で敗北）。`
         : phaseInfo.phase === 'assault_kill_wave'
         ? `【戦術情報】強襲（撃破補充）。全滅のたび四方から新手が出現。目標撃破数でクリア。`
         : phaseInfo.phase === 'assault_timed_wave'
@@ -557,6 +620,12 @@ export class GameEngine {
   }
 
   public returnToHub(): void {
+    if (this.testRangeConfig && this.savedRealProfile) {
+      this.profile = this.savedRealProfile;
+      this.savedRealProfile = null;
+      this.testRangeConfig = null;
+      this.initLoadoutRuntime();
+    }
     this.ammoPicker = null;
     this.keys.clear();
     this.mouseDownLeft = false;
@@ -567,7 +636,398 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public isTestRangeActive(): boolean {
+    return this.testRangeConfig !== null;
+  }
+
+  public startTestRange(cfg: TestRangeConfig): void {
+    soundFX.unlock();
+    bgmFX.unlock();
+    if (!this.savedRealProfile) {
+      this.savedRealProfile = {
+        ...this.profile,
+        ownedWeapons: { ...this.profile.ownedWeapons },
+        ownedArmors: { ...this.profile.ownedArmors },
+        ownedSpecials: { ...this.profile.ownedSpecials },
+        equippedWeaponIds: [...this.profile.equippedWeaponIds],
+        clearedStageIds: [...this.profile.clearedStageIds],
+        defeatedEnemyKeys: [...(this.profile.defeatedEnemyKeys || [])],
+      };
+    }
+
+    const base = this.savedRealProfile;
+    const validWeaponIds = cfg.weaponIds.filter((id) =>
+      canClassEquipWeapon(getWeaponById(id), cfg.bodyClass)
+    );
+    const loadoutWeapons =
+      validWeaponIds.length > 0
+        ? validWeaponIds
+        : [cfg.bodyClass === 'witch' ? 'handgun' : 'handgun'];
+
+    const tempOwnedWeapons: Record<string, number> = { ...base.ownedWeapons };
+    for (const id of loadoutWeapons) {
+      tempOwnedWeapons[id] = Math.max(1, tempOwnedWeapons[id] || 0);
+    }
+    const tempOwnedArmors: Record<string, number> = { ...base.ownedArmors };
+    tempOwnedArmors[cfg.armorId] = Math.max(1, tempOwnedArmors[cfg.armorId] || 0);
+    const tempOwnedSpecials: Record<string, number> = { ...base.ownedSpecials };
+    if (cfg.specialId) {
+      tempOwnedSpecials[cfg.specialId] = Math.max(1, tempOwnedSpecials[cfg.specialId] || 0);
+    }
+
+    this.profile = {
+      ...base,
+      bodyClass: cfg.bodyClass,
+      equippedArmorId: cfg.armorId,
+      equippedWeaponIds: [...loadoutWeapons],
+      equippedSpecialId: cfg.specialId || null,
+      ownedWeapons: tempOwnedWeapons,
+      ownedArmors: tempOwnedArmors,
+      ownedSpecials: tempOwnedSpecials,
+    };
+
+    this.testRangeConfig = { ...cfg, weaponIds: [...loadoutWeapons] };
+    this.testRangeElapsed = 0;
+    this.testRangeTotalDmg = 0;
+    this.testRangeKills = 0;
+    this.testRangeRespawnTimer = 0;
+    this.activeSlotIndex = 0;
+    this.ammoPicker = null;
+    this.ammoPickerCooldown = 0;
+    this.missionLoot = [];
+    this.isCharging = false;
+    this.chargeElapsed = 0;
+    this.snipeMode = false;
+    this.attackWasHeld = false;
+    this.operatorQueue = [];
+    this.activeCallout = null;
+    this.keys.clear();
+    this.mouseDownLeft = false;
+
+    this.initLoadoutRuntime();
+    this.buildTestRangeWorld();
+    this.phase = 'PLAYING';
+    bgmFX.stop();
+    const targetDef =
+      cfg.targetKey === 'dummy'
+        ? IMMORTAL_DUMMY_TARGET
+        : ALL_ENEMY_TEST_TARGETS.find((t) => t.key === cfg.targetKey) || IMMORTAL_DUMMY_TARGET;
+    this.setNote(
+      `実戦テスト出撃（武器${loadoutWeapons.length}本 / 対象: ${targetDef.label}）— Q/右クリック/数字キーで切替`
+    );
+    this.emitHud();
+  }
+
+  public resetTestRangeStats(): void {
+    if (!this.testRangeConfig) return;
+    this.testRangeElapsed = 0;
+    this.testRangeTotalDmg = 0;
+    this.testRangeKills = 0;
+    this.testRangeRespawnTimer = 0;
+    this.projectiles = [];
+    this.drops = [];
+    this.slashes = [];
+    this.hitMarkers = [];
+    this.particles = [];
+    this.wireTraps = [];
+    this.activeWireTrap = null;
+    this.isCharging = false;
+    this.chargeElapsed = 0;
+    this.initLoadoutRuntime();
+    const maxHp = computeMaxHpFromProfile(this.profile);
+    this.player.maxHp = maxHp;
+    this.player.hp = maxHp;
+    this.player.layer = 'ground';
+    this.player.x = 60.5;
+    this.player.y = 60.5;
+    this.camX = 62.5;
+    this.camY = 60.5;
+    this.enemies = this.enemies.filter((e) => e.role === 'wall');
+    this.wallLookup.fill(-1);
+    for (let i = 0; i < this.enemies.length; i++) {
+      const w = this.enemies[i];
+      if (w.alive && w.wallGridX >= 0 && w.wallGridY >= 0) {
+        this.wallLookup[cellKey(w.wallGridX, w.wallGridY)] = i;
+      }
+    }
+    this.spawnTestRangeTarget();
+    this.rebuildSpatialHash();
+    this.setNote('計測・弾薬・HP・対象をリセットしました');
+    this.emitHud();
+  }
+
+  public exitTestRange(): void {
+    if (this.savedRealProfile) {
+      this.profile = this.savedRealProfile;
+      this.savedRealProfile = null;
+    }
+    this.testRangeConfig = null;
+    this.testRangeElapsed = 0;
+    this.testRangeTotalDmg = 0;
+    this.testRangeKills = 0;
+    this.testRangeRespawnTimer = 0;
+    this.activeSlotIndex = 0;
+    this.initLoadoutRuntime();
+    this.ammoPicker = null;
+    this.keys.clear();
+    this.mouseDownLeft = false;
+    this.operatorQueue = [];
+    this.activeCallout = null;
+    bgmFX.stop();
+    this.phase = 'HUB';
+    this.emitHud();
+  }
+
+  private buildTestRangeWorld(): void {
+    this.enemies = [];
+    this.wallLookup = new Int32Array(MAP_SIZE * MAP_SIZE).fill(-1);
+    this.nextEntityId = 20000;
+    this.midBossRef = null;
+    this.bossRef = null;
+    this.projectiles = [];
+    this.drops = [];
+    this.slashes = [];
+    this.hitMarkers = [];
+    this.particles = [];
+    this.wireTraps = [];
+    this.activeWireTrap = null;
+    this.tunnelCells.clear();
+    this.holeCells.clear();
+    this.deadWallKeys.clear();
+    this.npcs = [];
+    this.dataServer = null;
+    this.waveConfig = { mode: 'none', maxWaves: 0, enemiesPerWave: 0, intervalSec: 0, targetDefeats: 0 };
+    this.phaseKind = 'assault_kill_wave';
+    this.activeNpcLine = null;
+    this.activeNpcLineTimer = 0;
+    this.missionElapsedSec = 0;
+    this.shotsFired = 0;
+    this.damageTaken = 0;
+    this.mpUsed = 0;
+    this.alertsTriggered = 0;
+
+    // Sample cover walls for testing blast destruction & Witch flying over low walls
+    const lowWallCoords: Array<[number, number]> = [
+      [57, 55], [57, 56],
+      [69, 55], [69, 56], [69, 57],
+    ];
+    const highWallCoords: Array<[number, number]> = [
+      [57, 64], [57, 65],
+      [69, 63], [69, 64], [69, 65],
+    ];
+    const addTestWall = (gx: number, gy: number, height: 'low' | 'high') => {
+      const idx = this.enemies.length;
+      const wallHp = height === 'high' ? 180 : 90;
+      this.enemies.push({
+        id: this.nextEntityId++,
+        role: 'wall',
+        tier: 'normal',
+        homeLayer: 'ground',
+        currentLayer: 'ground',
+        x: gx + 0.5,
+        y: gy + 0.5,
+        spawnX: gx + 0.5,
+        spawnY: gy + 0.5,
+        angle: 0,
+        targetAngle: 0,
+        turnTimer: 999,
+        turnSpeed: 0,
+        isTurning: false,
+        hp: wallHp,
+        maxHp: wallHp,
+        baseHp: wallHp,
+        baseDamage: 0,
+        speed: 0,
+        weight: 9999,
+        knockbackVx: 0,
+        knockbackVy: 0,
+        radius: 0.5,
+        coneRange: 0,
+        coneHalfAngle: 0,
+        state: 'idle',
+        attackCooldown: 999,
+        attackInterval: 999,
+        hitFlash: 0,
+        discovered: true,
+        ambushTimer: 0,
+        ambushCellX: gx,
+        ambushCellY: gy,
+        lastTunnelKey: -1,
+        outOfSightTimer: 0,
+        wallGridX: gx,
+        wallGridY: gy,
+        wallHeight: height,
+        alive: true,
+        variant: 0,
+      });
+      this.wallLookup[cellKey(gx, gy)] = idx;
+    };
+    for (const [gx, gy] of lowWallCoords) addTestWall(gx, gy, 'low');
+    for (const [gx, gy] of highWallCoords) addTestWall(gx, gy, 'high');
+
+    // One underground hole + short tunnel strip for testing yellow weapons / underground movement
+    const holeKey = cellKey(60, 63);
+    this.holeCells.add(holeKey);
+    const tunnelCoords: Array<[number, number]> = [
+      [60, 63], [60, 64], [60, 65], [61, 65], [62, 65],
+    ];
+    for (const [gx, gy] of tunnelCoords) {
+      this.tunnelCells.add(cellKey(gx, gy));
+    }
+
+    const maxHp = computeMaxHpFromProfile(this.profile);
+    this.player = {
+      x: 60.5,
+      y: 60.5,
+      angle: 0,
+      hp: maxHp,
+      maxHp,
+      mp: this.profile.bodyClass === 'witch' ? 500 : 0,
+      maxMp: this.profile.bodyClass === 'witch' ? 500 : 0,
+      stamina: this.profile.bodyClass === 'thief' ? 100 : 0,
+      maxStamina: this.profile.bodyClass === 'thief' ? 100 : 0,
+      isFlying: false,
+      isDashing: false,
+      layer: 'ground',
+      ammoElement: this.player.ammoElement || 'blue',
+      activeWeaponId: this.weaponSlots[this.activeSlotIndex]?.weaponId || 'handgun',
+      fireCooldown: 0,
+      invulnTimer: 0,
+      radius: 0.28,
+      hitDotRadius: 0.09,
+      kills: 0,
+      defeatedWallCount: 0,
+    };
+    this.camX = 63.0;
+    this.camY = 60.5;
+
+    this.verification = this.createEmptyVerification();
+    this.spawnTestRangeTarget();
+    this.rebuildSpatialHash();
+    this.verification.totalSpawnedEnemies = this.enemies.length;
+    this.verification.aliveEnemies = this.enemies.length;
+  }
+
+  private spawnTestRangeTarget(): void {
+    const cfg = this.testRangeConfig;
+    if (!cfg) return;
+    const isDummy = cfg.targetKey === 'dummy';
+    const targetDef = isDummy
+      ? IMMORTAL_DUMMY_TARGET
+      : ALL_ENEMY_TEST_TARGETS.find((t) => t.key === cfg.targetKey) || IMMORTAL_DUMMY_TARGET;
+
+    const tx = 65.5;
+    const ty = 60.5;
+    if (isDummy || targetDef.role === 'dummy') {
+      const dummy: Enemy = {
+        id: this.nextEntityId++,
+        role: 'normal',
+        tier: 'normal',
+        homeLayer: 'ground',
+        currentLayer: 'ground',
+        x: tx,
+        y: ty,
+        spawnX: tx,
+        spawnY: ty,
+        angle: Math.PI,
+        targetAngle: Math.PI,
+        turnTimer: 999,
+        turnSpeed: 0,
+        isTurning: false,
+        hp: 9999999,
+        maxHp: 9999999,
+        baseHp: 9999999,
+        baseDamage: 0,
+        speed: 0,
+        weight: 9999,
+        knockbackVx: 0,
+        knockbackVy: 0,
+        radius: 0.44,
+        coneRange: 0,
+        coneHalfAngle: 0,
+        state: 'idle',
+        attackCooldown: 999,
+        attackInterval: 999,
+        hitFlash: 0,
+        discovered: true,
+        ambushTimer: 0,
+        ambushCellX: Math.floor(tx),
+        ambushCellY: Math.floor(ty),
+        lastTunnelKey: -1,
+        outOfSightTimer: 0,
+        wallGridX: -1,
+        wallGridY: -1,
+        alive: true,
+        variant: 0,
+        knockbackResist: true,
+        unitLabel: 'サンドバッグ ∞',
+      };
+      this.enemies.push(dummy);
+      this.midBossRef = null;
+      this.bossRef = null;
+      return;
+    }
+
+    const role = targetDef.role;
+    const mult = Math.max(1, cfg.enemyMultiplier || 1);
+    const stats = getEffectiveRoleStats(role);
+    const hp = Math.max(1, Math.round(stats.baseHp * mult));
+    const parts = createEnemyParts(role, mult);
+    const radius =
+      role === 'boss' ? 1.1 : role === 'mid_boss' ? 0.78 : role === 'shield' ? 0.42 : 0.34;
+    const enemy: Enemy = {
+      id: this.nextEntityId++,
+      role,
+      tier: role === 'boss' ? 'boss' : role === 'mid_boss' ? 'mid_boss' : 'normal',
+      homeLayer: targetDef.layer,
+      currentLayer: targetDef.layer,
+      x: tx,
+      y: ty,
+      spawnX: tx,
+      spawnY: ty,
+      angle: Math.PI,
+      targetAngle: Math.PI,
+      turnTimer: 1.5,
+      turnSpeed: Math.PI / 1.4,
+      isTurning: false,
+      hp,
+      maxHp: hp,
+      baseHp: stats.baseHp,
+      baseDamage: stats.baseDamage,
+      speed: stats.speed,
+      weight: stats.weight,
+      knockbackVx: 0,
+      knockbackVy: 0,
+      radius,
+      coneRange: cfg.targetMove ? stats.coneRange : 0,
+      coneHalfAngle: Math.PI / 2.2,
+      state: cfg.targetMove ? 'chase' : 'idle',
+      attackCooldown: 0.9,
+      attackInterval: stats.attackInterval,
+      hitFlash: 0,
+      discovered: true,
+      ambushTimer: 0,
+      ambushCellX: Math.floor(tx),
+      ambushCellY: Math.floor(ty),
+      lastTunnelKey: -1,
+      outOfSightTimer: 0,
+      wallGridX: -1,
+      wallGridY: -1,
+      alive: true,
+      variant: 0,
+      parts,
+      unitLabel: `${targetDef.label}${mult > 1 ? ` ×${mult}` : ''}`,
+    };
+    this.enemies.push(enemy);
+    this.midBossRef = role === 'mid_boss' ? enemy : null;
+    this.bossRef = role === 'boss' ? enemy : null;
+  }
+
   public retreatMission(): void {
+    if (this.testRangeConfig) {
+      this.exitTestRange();
+      return;
+    }
     if (this.phase !== 'PLAYING' && this.phase !== 'PAUSED') return;
     this.ammoPicker = null;
     this.keys.clear();
@@ -611,6 +1071,8 @@ export class GameEngine {
     this.slashes = [];
     this.hitMarkers = [];
     this.particles = [];
+    this.wireTraps = [];
+    this.activeWireTrap = null;
     this.tunnelCells.clear();
     this.holeCells.clear();
     this.missionLoot = [];
@@ -686,7 +1148,7 @@ export class GameEngine {
       this.waveSpawnTimer = 5.0;
       this.currentWave = 1;
       this.spawnDefenseWave(1);
-      this.setNote(`防衛戦開始！サーバーから5マス以内を維持して90秒耐え抜こう`);
+      this.setNote(`防衛戦開始！サーバーから半径8マス以内を維持して90秒耐え抜こう`);
     } else {
       this.setNote(`マップ生成完了（敵 ${this.enemies.length}体 / 初期通路 0マス）`);
     }
@@ -736,13 +1198,17 @@ export class GameEngine {
   }
 
   public getUnlockedWeapons(): WeaponDef[] {
-    if (this.config.allWeaponsUnlocked) return WEAPON_CATALOG;
-    return this.weaponSlots.map((s) => getWeaponById(s.weaponId));
+    if (this.config.allWeaponsUnlocked) {
+      return WEAPON_CATALOG.filter((w) => canClassEquipWeapon(getWeaponById(w.id), this.profile.bodyClass));
+    }
+    return this.weaponSlots
+      .map((s) => getWeaponById(s.weaponId))
+      .filter((w) => canClassEquipWeapon(w, this.profile.bodyClass));
   }
 
   public cycleWeapon(): void {
     const list = this.config.allWeaponsUnlocked
-      ? WEAPON_CATALOG
+      ? WEAPON_CATALOG.filter((w) => canClassEquipWeapon(getWeaponById(w.id), this.profile.bodyClass))
       : this.weaponSlots.map((s) => getWeaponById(s.weaponId));
     if (list.length <= 1) {
       this.setNote('装備中の武器は1つだけです（拠点の「装備」で追加可能）');
@@ -782,11 +1248,16 @@ export class GameEngine {
   }
 
   public selectWeapon(id: string): void {
+    const def = getWeaponById(id);
+    if (!canClassEquipWeapon(def, this.profile.bodyClass)) {
+      this.setNote('MPを使用する武器はウィッチ専用です');
+      this.emitHud();
+      return;
+    }
     const slotIdx = this.weaponSlots.findIndex((s) => s.weaponId === id);
     if (slotIdx >= 0) {
       this.activeSlotIndex = slotIdx;
     } else if (this.config.allWeaponsUnlocked) {
-      const def = getWeaponById(id);
       this.weaponSlots.push({
         weaponId: def.id,
         magLeft: def.magSize,
@@ -798,7 +1269,7 @@ export class GameEngine {
     } else {
       return;
     }
-    const w = getWeaponById(id);
+    const w = def;
     this.player.activeWeaponId = w.id;
     this.player.ammoElement = w.defaultElement;
     this.isCharging = false;
@@ -1309,7 +1780,10 @@ export class GameEngine {
     this.player.ammoElement =
       payload.ammoElement === 'black' || payload.ammoElement === 'yellow' ? payload.ammoElement : 'blue';
     const validWeapon = WEAPON_CATALOG.some(
-      (w) => w.id === payload.activeWeaponId && (w.unlockedByDefault || this.config.allWeaponsUnlocked)
+      (w) =>
+        w.id === payload.activeWeaponId &&
+        canClassEquipWeapon(getWeaponById(w.id), this.profile.bodyClass) &&
+        (w.unlockedByDefault || this.config.allWeaponsUnlocked)
     );
     this.player.activeWeaponId = validWeapon ? payload.activeWeaponId : 'handgun';
     this.player.kills = payload.kills || 0;
@@ -1433,13 +1907,14 @@ export class GameEngine {
       if (this.phase === 'PLAYING') {
         this.update(dt);
       }
-      this.render();
-      this.renderMinimap();
-
-      this.hudTimer += dt;
-      if (this.hudTimer >= 0.12) {
-        this.hudTimer = 0;
-        this.emitHud();
+      if (this.phase !== 'HUB') {
+        this.render();
+        this.renderMinimap();
+        this.hudTimer += dt;
+        if (this.hudTimer >= 0.12) {
+          this.hudTimer = 0;
+          this.emitHud();
+        }
       }
 
       this.rafId = requestAnimationFrame(tick);
@@ -1477,16 +1952,30 @@ export class GameEngine {
     this.updateOperatorCallouts(dt);
 
     this.missionElapsedSec += dt;
+    if (this.testRangeConfig) {
+      this.testRangeElapsed += dt;
+      if (this.testRangeRespawnTimer > 0) {
+        this.testRangeRespawnTimer -= dt;
+        if (this.testRangeRespawnTimer <= 0) {
+          this.spawnTestRangeTarget();
+          this.setNote('テスト対象が再出現しました');
+        }
+      }
+    }
     this.rebuildSpatialHash();
     this.updatePlayer(dt);
     this.updateEnemies(dt);
     this.updateProjectiles(dt);
+    this.updateWireTraps(dt);
     this.updateDrops(dt);
     this.updateEffects(dt);
-    this.updateMissionObjectives(dt);
+    if (!this.testRangeConfig) {
+      this.updateMissionObjectives(dt);
+    }
 
     // Boss & Mid-Boss encounter operator callouts
     if (
+      !this.testRangeConfig &&
       !this.seenMidBossCallout &&
       this.midBossRef &&
       this.midBossRef.alive &&
@@ -1496,6 +1985,7 @@ export class GameEngine {
       this.enqueueOperator('okinawa_ai', '高出力個体（中ボス）を捕捉。副砲破壊で弾幕を減衰可能。', 'boss_taunt', 4.6);
     }
     if (
+      !this.testRangeConfig &&
       !this.seenBossCallout &&
       this.bossRef &&
       this.bossRef.alive &&
@@ -1583,14 +2073,15 @@ export class GameEngine {
       }
     } else if (this.profile.bodyClass === 'thief') {
       const dashBonus = 1 + armor.dashBonusPct / 100;
-      if (actionHeld && this.player.stamina > 2) {
+      if (actionHeld && this.player.stamina > 2 && !this.activeWireTrap) {
         this.player.isDashing = true;
         actionSpeedMult = 1.3 * dashBonus; // +30% speed boost
         this.player.stamina = Math.max(0, this.player.stamina - (100 / 3) * dt); // 100 stamina -> ~3s dash
-      } else {
+      } else if (!this.wireLastStaminaDrained && !this.activeWireTrap) {
         this.player.stamina = Math.min(this.player.maxStamina, this.player.stamina + (100 / 5) * dt); // 5s full regen
       }
     }
+    this.wireLastStaminaDrained = false;
 
     const baseClassSpeed = this.profile.bodyClass === 'tank' ? 0.78 : this.profile.bodyClass === 'thief' ? 1.08 : 1.0;
     const snipeMoveMult = this.snipeMode ? 0.4 : 1.0;
@@ -1670,6 +2161,20 @@ export class GameEngine {
     const attackHeld = this.mouseDownLeft || this.keys.has(kb.attack) || this.virtualInput.attackHeld;
     const activeSlot = this.weaponSlots[this.activeSlotIndex];
     const activeWeapon = activeSlot ? getWeaponById(activeSlot.weaponId) : null;
+    const isWireEquipped = Boolean(activeWeapon && activeWeapon.archetype === 'wire');
+
+    if (isWireEquipped && activeWeapon && activeSlot) {
+      this.isCharging = false;
+      this.chargeElapsed = 0;
+      this.snipeMode = false;
+      this.chargeWeaponId = activeWeapon.id;
+      this.updateWireDeployment(dt, activeWeapon, attackHeld);
+      this.attackWasHeld = attackHeld;
+      return;
+    } else if (this.activeWireTrap) {
+      this.finalizeActiveWireTrap();
+    }
+
     const canCharge = Boolean(
       activeSlot &&
         activeWeapon &&
@@ -1710,6 +2215,219 @@ export class GameEngine {
       }
     }
     this.attackWasHeld = attackHeld;
+  }
+
+  private getWireStaminaPerSec(weapon: WeaponDef): number {
+    const wireWeapons = getAllEffectiveWeapons().filter((w) => w.archetype === 'wire');
+    let avgNormDmg = 46;
+    if (wireWeapons.length > 0) {
+      let sum = 0;
+      for (const w of wireWeapons) {
+        const tMult = TIER_DEFS[w.tierIndex]?.dmgMult || 1;
+        sum += w.damage / Math.max(0.01, tMult);
+      }
+      avgNormDmg = sum / wireWeapons.length;
+    }
+    const thisTMult = TIER_DEFS[weapon.tierIndex]?.dmgMult || 1;
+    const thisNormDmg = weapon.damage / Math.max(0.01, thisTMult);
+    const ratio = thisNormDmg / Math.max(1, avgNormDmg);
+    // Average wire drains ~50 stamina/s (~2.0s on 100 stamina); stronger drains more, weaker less
+    return Math.max(25, Math.min(85, 50 * ratio));
+  }
+
+  private updateWireDeployment(dt: number, weapon: WeaponDef, attackHeld: boolean): void {
+    const canDeployHere = this.player.layer === 'ground' && !this.player.isFlying;
+    const drainPerSec = this.getWireStaminaPerSec(weapon);
+
+    if (!attackHeld || !canDeployHere || this.player.stamina <= 0.5) {
+      if (this.activeWireTrap) {
+        this.finalizeActiveWireTrap();
+        if (attackHeld && this.player.stamina <= 0.5) {
+          this.setNote('スタミナ切れ — 鋼線の設置を終了しました');
+        }
+      }
+      return;
+    }
+
+    // Start a fresh wire stroke when holding attack
+    if (!this.activeWireTrap) {
+      const armor = getArmorById(this.profile.equippedArmorId);
+      const researchPct = getResearchBonusPct(this.profile.ownedWeapons[weapon.id] || 0);
+      const finalDamage = Math.max(
+        1,
+        Math.round(
+          weapon.damage *
+            (1 + armor.damageBonusPct / 100) *
+            (1 + researchPct / 100)
+        )
+      );
+      const trap: WireTrap = {
+        id: this.nextWireTrapId++,
+        damage: finalDamage,
+        element: weapon.elementless ? 'none' : weapon.defaultElement,
+        points: [{ x: this.player.x, y: this.player.y }],
+        life: WIRE_TRAP_DURATION_SEC,
+        maxLife: WIRE_TRAP_DURATION_SEC,
+        hitEnemyIds: new Set(),
+        playerInside: true, // Never self-hits while laying!
+        knockback: weapon.knockback,
+      };
+      this.activeWireTrap = trap;
+      this.wireTraps.push(trap);
+      this.wireLastStaminaDrained = true;
+      this.setNote(`鋼線を設置中（持続20秒 / 威力${finalDamage} / 空中無効・自分も接触注意）`);
+      return;
+    }
+
+    const trap = this.activeWireTrap;
+    const last = trap.points[trap.points.length - 1];
+    const moved = Math.hypot(this.player.x - last.x, this.player.y - last.y);
+
+    // Pause regen while holding wire spool; drain stamina while moving/laying wire
+    this.wireLastStaminaDrained = true;
+    if (moved > 0.02) {
+      this.player.stamina = Math.max(0, this.player.stamina - drainPerSec * dt);
+      if (moved >= WIRE_POINT_SPACING) {
+        trap.points.push({ x: this.player.x, y: this.player.y });
+        trap.life = WIRE_TRAP_DURATION_SEC;
+        this.spawnParticles(this.player.x, this.player.y, '#cbd5e1', 2);
+      }
+      if (this.player.stamina <= 0.5) {
+        this.finalizeActiveWireTrap();
+        this.setNote('スタミナ切れ — 鋼線の設置を終了しました');
+      }
+    }
+  }
+
+  private finalizeActiveWireTrap(): void {
+    const trap = this.activeWireTrap;
+    this.activeWireTrap = null;
+    if (!trap) return;
+    // If tapped/barely moved, lay a short perpendicular tripwire across current facing angle
+    if (trap.points.length === 1) {
+      const cx = trap.points[0].x;
+      const cy = trap.points[0].y;
+      const perp = this.player.angle + Math.PI / 2;
+      const half = 0.55;
+      trap.points = [
+        { x: cx - Math.cos(perp) * half, y: cy - Math.sin(perp) * half },
+        { x: cx + Math.cos(perp) * half, y: cy + Math.sin(perp) * half },
+      ];
+    }
+    trap.life = WIRE_TRAP_DURATION_SEC;
+    trap.maxLife = WIRE_TRAP_DURATION_SEC;
+    trap.playerInside = true; // Remains safe until player steps off once!
+    soundFX.hit();
+  }
+
+  private isEntityTouchingWireTrap(
+    trap: WireTrap,
+    ex: number,
+    ey: number,
+    hitDist: number
+  ): boolean {
+    const pts = trap.points;
+    if (pts.length === 0) return false;
+    if (pts.length === 1) {
+      return Math.hypot(ex - pts[0].x, ey - pts[0].y) <= hitDist;
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (distPointToSegment(ex, ey, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= hitDist) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private updateWireTraps(dt: number): void {
+    for (let i = this.wireTraps.length - 1; i >= 0; i--) {
+      const trap = this.wireTraps[i];
+      const isActive = trap === this.activeWireTrap;
+      if (!isActive) {
+        trap.life -= dt;
+        if (trap.life <= 0) {
+          this.wireTraps.splice(i, 1);
+          continue;
+        }
+      }
+
+      if (trap.points.length < 2) continue;
+
+      // Bounding box fast rejection
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of trap.points) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const pad = WIRE_HIT_RADIUS + 1.4;
+
+      // Enemy checks: ground-only (air enemies NEVER hit!), once per contact, re-arms on exit
+      for (let ei = 0; ei < this.enemies.length; ei++) {
+        const e = this.enemies[ei];
+        if (!e.alive || e.role === 'wall') continue;
+        if (e.currentLayer === 'air') {
+          trap.hitEnemyIds.delete(e.id);
+          continue;
+        }
+        if (
+          e.x < minX - pad ||
+          e.x > maxX + pad ||
+          e.y < minY - pad ||
+          e.y > maxY + pad
+        ) {
+          trap.hitEnemyIds.delete(e.id);
+          continue;
+        }
+        const touching = this.isEntityTouchingWireTrap(trap, e.x, e.y, e.radius + WIRE_HIT_RADIUS);
+        if (touching) {
+          if (!trap.hitEnemyIds.has(e.id)) {
+            trap.hitEnemyIds.add(e.id);
+            this.applyPlayerHitToEnemy(
+              e,
+              trap.damage,
+              trap.element,
+              e.x,
+              e.y,
+              e.x,
+              e.y,
+              trap.knockback,
+              false
+            );
+            this.spawnParticles(e.x, e.y, '#e2e8f0', 6);
+          }
+        } else {
+          trap.hitEnemyIds.delete(e.id);
+        }
+      }
+
+      // Player self-damage check (disabled while actively laying or airborne/underground)
+      if (!isActive) {
+        const onGround = this.player.layer === 'ground' && !this.player.isFlying;
+        const pHitDist = this.player.radius * 0.85 + WIRE_HIT_RADIUS;
+        const inBbox =
+          onGround &&
+          this.player.x >= minX - pHitDist &&
+          this.player.x <= maxX + pHitDist &&
+          this.player.y >= minY - pHitDist &&
+          this.player.y <= maxY + pHitDist;
+        const pTouching =
+          inBbox && this.isEntityTouchingWireTrap(trap, this.player.x, this.player.y, pHitDist);
+        if (pTouching) {
+          if (!trap.playerInside) {
+            trap.playerInside = true;
+            this.damagePlayer(trap.damage, this.player.x, this.player.y, false, '鋼線');
+            this.spawnParticles(this.player.x, this.player.y, '#f87171', 5);
+          }
+        } else {
+          trap.playerInside = false;
+        }
+      }
+    }
   }
 
   private canPlayerStand(x: number, y: number): boolean {
@@ -1800,6 +2518,50 @@ export class GameEngine {
         this.damagePlayer(selfDmg, x, y, false, '自爆');
       }
     }
+    // Explosive hit detection on defense server (blast advances server lock)
+    if (
+      this.phaseKind === 'defense' &&
+      this.dataServer &&
+      !this.dataServer.completed &&
+      this.dataServer.mode === 'defend'
+    ) {
+      const ds = this.dataServer;
+      const distS = Math.hypot(ds.x - x, ds.y - y);
+      if (distS <= aoeRadius + 0.65) {
+        const lockAdd = Math.min(25, Math.max(8, Math.round(damage * 0.15)));
+        ds.lockPercent = Math.min(100, (ds.lockPercent ?? 0) + lockAdd);
+        this.spawnParticles(ds.x, ds.y, '#ef4444', 12);
+        this.hitMarkers.push({
+          x: ds.x,
+          y: ds.y - 0.6,
+          text: `爆風 +${lockAdd}%`,
+          color: '#dc2626',
+          life: 1.0,
+          maxLife: 1.0,
+        });
+        soundFX.playerHurt();
+        if (ds.lockPercent >= 100) {
+          this.triggerDefenseLockDefeat('爆風によりサーバーロックが100%に達しました — 防衛失敗');
+        } else {
+          this.setNote(`警告：爆発が防衛サーバーに命中！（ロック +${lockAdd}% → ${Math.round(ds.lockPercent)}%）`);
+        }
+      }
+    }
+  }
+
+  private triggerDefenseLockDefeat(message: string): void {
+    if (this.phase !== 'PLAYING') return;
+    bgmFX.stop();
+    this.recordAiLog('defeat', `DEFENSE_LOCK S${this.currentStageId}`, -0.01);
+    this.phase = 'GAME_OVER';
+    this.onMissionEnd?.({
+      outcome: 'GAME_OVER',
+      stageId: this.currentStageId,
+      recoveryRatePct: 0,
+      entries: this.missionLoot.map((m) => ({ ...m, recovered: false })),
+    });
+    this.setNote(message);
+    this.emitHud();
   }
 
   private tryPlayerAttack(chargeRatio = 0, snipeShot = false): void {
@@ -2214,6 +2976,12 @@ export class GameEngine {
     }
 
     enemy.hp -= finalDmg;
+    if (this.testRangeConfig) {
+      this.testRangeTotalDmg += finalDmg;
+      if (this.testRangeConfig.targetKey === 'dummy') {
+        enemy.hp = enemy.maxHp;
+      }
+    }
     enemy.hitFlash = 0.12;
     soundFX.hit();
     this.hitMarkers.push({
@@ -2226,7 +2994,7 @@ export class GameEngine {
     });
     this.spawnParticles(hitX, hitY, markerColor, 4);
 
-    if (enemy.state === 'idle') {
+    if (enemy.state === 'idle' && (!this.testRangeConfig || this.testRangeConfig.targetMove)) {
       const angToAttacker = Math.atan2(attackerY - enemy.y, attackerX - enemy.x);
       enemy.state = 'turn_to_attacker';
       enemy.targetAngle = angToAttacker;
@@ -2235,7 +3003,7 @@ export class GameEngine {
       this.verification.blindSpotTurnsTriggered++;
     }
 
-    if (enemy.hp <= 0) {
+    if (enemy.hp <= 0 && !(this.testRangeConfig && this.testRangeConfig.targetKey === 'dummy')) {
       this.killEnemy(enemy);
     }
     return true;
@@ -2254,13 +3022,26 @@ export class GameEngine {
         this.wallLookup[k] = -1;
         this.deadWallKeys.add(k);
       }
-      if (Math.random() < 0.08) {
+      if (!this.testRangeConfig && Math.random() < 0.08) {
         this.spawnRandomDrop(enemy.x, enemy.y, 'ground', 'normal');
       }
       return;
     }
 
+    if (this.testRangeConfig) {
+      this.testRangeKills++;
+      this.testRangeRespawnTimer = 1.0;
+      this.setNote(`テスト対象撃破！ (計${this.testRangeKills}回) — 1秒後に再出現`);
+      return;
+    }
+
     this.player.kills++;
+    const defeatKey = getEnemyDefeatKey(enemy.role, enemy.homeLayer);
+    const known = this.profile.defeatedEnemyKeys || [];
+    if (!known.includes(defeatKey)) {
+      this.profile.defeatedEnemyKeys = [...known, defeatKey];
+      this.onEnemyDefeated?.(defeatKey);
+    }
     const dropLayer: PlayerLayer = enemy.currentLayer === 'underground' ? 'underground' : 'ground';
     const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
 
@@ -2663,10 +3444,10 @@ export class GameEngine {
       } else if (ds.mode === 'defend') {
         // Defense rules:
         // 1) Survive 90 seconds with server lock < 100%
-        // 2) Player >= 5 cells away from server => lock +10% / sec
+        // 2) Player >= 8 cells away from server => lock +10% / sec
         // 3) Each enemy touching server => lock +1% / 0.1s (= +10% / sec per enemy)
         // 4) Waves arrive every 5 seconds
-        const playerTooFar = dist >= 5.0;
+        const playerTooFar = dist >= 8.0;
         let touchingCount = 0;
         for (let i = 0; i < this.enemies.length; i++) {
           const e = this.enemies[i];
@@ -2683,17 +3464,7 @@ export class GameEngine {
         ds.progress = Math.min(ds.targetTime, ds.progress + dt);
 
         if ((ds.lockPercent ?? 0) >= 100) {
-          bgmFX.stop();
-          this.recordAiLog('defeat', `DEFENSE_LOCK S${this.currentStageId}`, -0.01);
-          this.phase = 'GAME_OVER';
-          this.onMissionEnd?.({
-            outcome: 'GAME_OVER',
-            stageId: this.currentStageId,
-            recoveryRatePct: 0,
-            entries: this.missionLoot.map((m) => ({ ...m, recovered: false })),
-          });
-          this.setNote('サーバーロックが100%に達しました — 防衛失敗');
-          this.emitHud();
+          this.triggerDefenseLockDefeat('サーバーロックが100%に達しました — 防衛失敗');
           return;
         }
 
@@ -2830,6 +3601,10 @@ export class GameEngine {
       } else {
         e.knockbackVx = 0;
         e.knockbackVy = 0;
+      }
+
+      if (this.testRangeConfig && !this.testRangeConfig.targetMove) {
+        continue;
       }
 
       const distToPlayer = Math.hypot(this.player.x - e.x, this.player.y - e.y);
@@ -3309,6 +4084,13 @@ export class GameEngine {
     }
 
     if (this.player.hp <= 0) {
+      if (this.testRangeConfig) {
+        this.player.hp = this.player.maxHp;
+        this.player.invulnTimer = 0.8;
+        this.setNote('テスト中: HPが0になったため自動全回復しました');
+        this.emitHud();
+        return;
+      }
       bgmFX.stop();
       this.recordAiLog('defeat', `S${this.currentStageId} kills=${this.player.kills}`, -0.01);
       this.phase = 'GAME_OVER';
@@ -3407,6 +4189,22 @@ export class GameEngine {
       }
 
       if (p.fromPlayer) {
+        // Direct explosive projectile impact on the defense server
+        if (
+          p.aoeRadius &&
+          p.aoeRadius > 0 &&
+          this.phaseKind === 'defense' &&
+          this.dataServer &&
+          !this.dataServer.completed &&
+          this.dataServer.mode === 'defend'
+        ) {
+          const ds = this.dataServer;
+          if (Math.hypot(p.x - ds.x, p.y - ds.y) <= 0.72 + p.radius) {
+            this.detonateExplosion(p.x, p.y, p.aoeRadius, p.damage, p.element, p.knockback || 12, -1, Boolean(p.selfDamage));
+            this.projectiles.splice(i, 1);
+            continue;
+          }
+        }
         const near = this.spatialHash.queryRadius(p.x, p.y, 2.0, this.queryBuf);
         this.verification.spatialHashChecks++;
         let hit = false;
@@ -3756,6 +4554,21 @@ export class GameEngine {
       mpUsed: Math.round(this.mpUsed),
       alertsTriggered: this.alertsTriggered,
       kills: this.player.kills,
+      isTestRange: this.testRangeConfig !== null,
+      testRangeTargetLabel: this.testRangeConfig
+        ? (
+            this.testRangeConfig.targetKey === 'dummy'
+              ? IMMORTAL_DUMMY_TARGET
+              : ALL_ENEMY_TEST_TARGETS.find((t) => t.key === this.testRangeConfig!.targetKey) || IMMORTAL_DUMMY_TARGET
+          ).label
+        : undefined,
+      testRangeTotalDmg: this.testRangeConfig ? Math.round(this.testRangeTotalDmg) : undefined,
+      testRangeElapsedSec: this.testRangeConfig ? Number(this.testRangeElapsed.toFixed(1)) : undefined,
+      testRangeDps: this.testRangeConfig
+        ? Number((this.testRangeElapsed > 0.2 ? this.testRangeTotalDmg / this.testRangeElapsed : 0).toFixed(1))
+        : undefined,
+      testRangeKills: this.testRangeConfig ? this.testRangeKills : undefined,
+      testRangeTargetMove: this.testRangeConfig ? this.testRangeConfig.targetMove : undefined,
       verification: { ...this.verification },
     });
   }
@@ -3796,8 +4609,13 @@ export class GameEngine {
     const region = getRegionForStage(this.currentStageId);
     const pal = region.palette;
 
-    // Stage-themed low-saturation tile base (replaces harsh pure white spreadsheet background)
-    ctx.fillStyle = this.player.layer === 'underground' ? pal.floorUnderground : pal.floor;
+    // Keep defense missions bright and crisp (no dark tint or heavy grain)
+    const isDefenseRender = this.phaseKind === 'defense';
+    ctx.fillStyle = isDefenseRender
+      ? '#f8fafc'
+      : this.player.layer === 'underground'
+      ? pal.floorUnderground
+      : pal.floor;
     ctx.fillRect(headerRowW, headerColH, viewW, viewH);
 
     // Clip to play area
@@ -3807,17 +4625,23 @@ export class GameEngine {
     ctx.clip();
 
     // Subtle alternating tile checkerboard + soft grain texture (脫スプレッドシート)
-    ctx.fillStyle = this.player.layer === 'underground' ? 'rgba(68, 50, 32, 0.06)' : pal.floorAlt;
+    ctx.fillStyle = isDefenseRender
+      ? '#f1f5f9'
+      : this.player.layer === 'underground'
+      ? 'rgba(68, 50, 32, 0.06)'
+      : pal.floorAlt;
     for (let y = minCellY; y <= maxCellY; y++) {
       for (let x = minCellX; x <= maxCellX; x++) {
         if ((x + y) % 2 === 0) continue;
         ctx.fillRect(originX + x * cellPx, originY + y * cellPx, cellPx, cellPx);
       }
     }
-    const grain = this.getGrainPattern(region.id, pal.grain);
-    if (grain) {
-      ctx.fillStyle = grain;
-      ctx.fillRect(headerRowW, headerColH, viewW, viewH);
+    if (!isDefenseRender) {
+      const grain = this.getGrainPattern(region.id, pal.grain);
+      if (grain) {
+        ctx.fillStyle = grain;
+        ctx.fillRect(headerRowW, headerColH, viewW, viewH);
+      }
     }
 
     // 1. Subtle start/boss zone shading
@@ -4002,7 +4826,7 @@ export class GameEngine {
       const isDanger =
         isDefend && (Boolean(ds.playerTooFar) || (ds.touchingEnemies ?? 0) > 0);
       ctx.save();
-      // Zone ring (5-tile perimeter on defense!)
+      // Zone ring (8-tile perimeter on defense!)
       ctx.strokeStyle = isDanger
         ? `rgba(220, 38, 38, ${0.55 + pulse * 0.35})`
         : isDefend
@@ -4249,6 +5073,68 @@ export class GameEngine {
       }
     }
 
+    // Layer B0: Deployed steel wire traps (ground layer, beneath units)
+    if (this.config.showGroundLayer && this.wireTraps.length > 0) {
+      for (const trap of this.wireTraps) {
+        if (trap.points.length < 2) continue;
+        const fadeAlpha =
+          trap === this.activeWireTrap
+            ? 0.95
+            : trap.life < 3.0
+            ? Math.max(0.12, trap.life / 3.0)
+            : 0.9;
+        ctx.save();
+        ctx.globalAlpha = fadeAlpha;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        // Subtle ground shadow
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+        ctx.lineWidth = Math.max(4.5, cellPx * 0.14);
+        ctx.beginPath();
+        trap.points.forEach((pt, idx) => {
+          const px = originX + pt.x * cellPx;
+          const py = originY + pt.y * cellPx + 1.5;
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        // Main tension steel wire (amber warning in last 4s)
+        ctx.strokeStyle =
+          trap.life < 4.0 && trap !== this.activeWireTrap ? '#d97706' : '#334155';
+        ctx.lineWidth = Math.max(2.6, cellPx * 0.08);
+        ctx.stroke();
+        // Metallic sheen
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = Math.max(1, cellPx * 0.028);
+        ctx.stroke();
+        // Steel anchor stakes
+        ctx.fillStyle = '#0f172a';
+        for (let i = 0; i < trap.points.length; i += 2) {
+          const pt = trap.points[i];
+          ctx.beginPath();
+          ctx.arc(
+            originX + pt.x * cellPx,
+            originY + pt.y * cellPx,
+            Math.max(2, cellPx * 0.07),
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        }
+        const lastPt = trap.points[trap.points.length - 1];
+        ctx.beginPath();
+        ctx.arc(
+          originX + lastPt.x * cellPx,
+          originY + lastPt.y * cellPx,
+          Math.max(2.2, cellPx * 0.075),
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
     // Layer B: Ground units (walls + black enemies + yellow surfaced underground enemies)
     if (this.config.showGroundLayer) {
       // Cones first
@@ -4445,19 +5331,21 @@ export class GameEngine {
       ctx.lineTo(rx, ry + 20);
       ctx.stroke();
 
-      // Subtle dark scope vignette around viewport edge
-      const vg = ctx.createRadialGradient(
-        headerRowW + viewW / 2,
-        headerColH + viewH / 2,
-        Math.min(viewW, viewH) * 0.3,
-        headerRowW + viewW / 2,
-        headerColH + viewH / 2,
-        Math.max(viewW, viewH) * 0.65
-      );
-      vg.addColorStop(0, 'rgba(15, 23, 42, 0)');
-      vg.addColorStop(1, 'rgba(15, 23, 42, 0.34)');
-      ctx.fillStyle = vg;
-      ctx.fillRect(headerRowW, headerColH, viewW, viewH);
+      // Skip dark scope vignette on defense missions so the screen stays bright
+      if (this.phaseKind !== 'defense') {
+        const vg = ctx.createRadialGradient(
+          headerRowW + viewW / 2,
+          headerColH + viewH / 2,
+          Math.min(viewW, viewH) * 0.3,
+          headerRowW + viewW / 2,
+          headerColH + viewH / 2,
+          Math.max(viewW, viewH) * 0.65
+        );
+        vg.addColorStop(0, 'rgba(15, 23, 42, 0)');
+        vg.addColorStop(1, 'rgba(15, 23, 42, 0.34)');
+        ctx.fillStyle = vg;
+        ctx.fillRect(headerRowW, headerColH, viewW, viewH);
+      }
       ctx.restore();
     }
 
@@ -4546,8 +5434,8 @@ export class GameEngine {
 
     ctx.rotate(this.player.angle);
     const sz = cellPx * 0.36;
-    // Black triangle mark (自機は黒い三角マーク)
-    ctx.fillStyle = '#09090b';
+    // Player triangle turns blue while flying (飛翔時は青色)
+    ctx.fillStyle = this.player.isFlying ? '#2563eb' : '#09090b';
     ctx.beginPath();
     ctx.moveTo(sz, 0);
     ctx.lineTo(-sz * 0.78, -sz * 0.72);

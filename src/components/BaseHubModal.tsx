@@ -21,6 +21,7 @@ import {
 import {
   ARMOR_CATALOG,
   BODY_CLASS_BASE,
+  canClassEquipWeapon,
   getAllEffectiveArmors,
   getAllEffectiveWeapons,
   getArmorById,
@@ -41,6 +42,8 @@ import {
   getStageIntel,
   REGION_DEFS,
 } from '../game/regions';
+import { computeWeapon30sDps } from '../game/weaponStats';
+import { DpsTestLab } from './DpsTestLab';
 import { detectDevicePlatform, TOUCH_PRESET_VALUES } from './TouchControls';
 import { WeaponIconSvg } from './WeaponIconSvg';
 import {
@@ -50,6 +53,7 @@ import {
 } from '../game/profile';
 import {
   BodyClass,
+  ChargeEffectType,
   DEFAULT_KEY_BINDINGS,
   DEFAULT_TOUCH_CONFIG,
   DIFFICULTY_PRESETS,
@@ -63,7 +67,29 @@ import {
 } from '../game/types';
 
 type HubTab = 'home' | 'missions' | 'briefing' | 'equipment' | 'ranking' | 'config';
-type EquipSubTab = 'weapon' | 'armor' | 'special';
+type EquipSubTab = 'weapon' | 'armor' | 'special' | 'test';
+
+const CHARGE_EFFECT_LABELS: Record<ChargeEffectType, string> = {
+  none: 'なし（即射）',
+  throw_distance: '投擲距離延長',
+  magic_power_area: '魔法威力＆効果範囲',
+  power_range: '威力＆射程増幅',
+  slam_blast: '衝撃波＆吹飛し強化',
+  beam_power: 'ビーム威力＆幅増幅',
+};
+
+const ReadOnlyStat: React.FC<{ label: string; value: string; accent?: string }> = ({
+  label,
+  value,
+  accent,
+}) => (
+  <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
+    <div className="text-[10px] font-medium text-slate-500">{label}</div>
+    <div className={`font-mono text-xs font-semibold tabular-nums ${accent || 'text-slate-900'}`}>
+      {value}
+    </div>
+  </div>
+);
 
 const StagePreviewCanvas: React.FC<{
   stageId: number;
@@ -182,6 +208,7 @@ interface BaseHubModalProps {
   fsNote: string;
   onToggleFullscreen: () => void;
   menuOpen?: boolean;
+  onLaunchTestRange?: (cfg: import('../game/types').TestRangeConfig) => void;
 }
 
 export const BaseHubModal: React.FC<BaseHubModalProps> = ({
@@ -201,6 +228,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   fsNote,
   onToggleFullscreen,
   menuOpen = false,
+  onLaunchTestRange,
 }) => {
   const [hubTab, setHubTab] = useState<HubTab>('home');
   const detectedPlatform = detectDevicePlatform();
@@ -213,6 +241,10 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   const [rebindingKey, setRebindingKey] = useState<keyof KeyBindings | null>(null);
   const [wArchFilter, setWArchFilter] = useState('all');
   const [wTierFilter, setWTierFilter] = useState('all');
+  const [detailWeaponId, setDetailWeaponId] = useState<string>(
+    profile.equippedWeaponIds[0] || 'handgun'
+  );
+  const [detailArmorId, setDetailArmorId] = useState<string>(profile.equippedArmorId);
   const [previewTrackIdx, setPreviewTrackIdx] = useState<number>(0);
   const [previewPlaying, setPreviewPlaying] = useState<boolean>(false);
   const [previewUnderground, setPreviewUnderground] = useState<boolean>(false);
@@ -306,11 +338,11 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   const maxHp = computeMaxHpFromProfile(profile);
   const special = profile.equippedSpecialId ? getSpecialById(profile.equippedSpecialId) : null;
 
-  // Only show weapon archetypes allowed by the currently selected body class
-  const allowedArchetypes = WEAPON_ARCHETYPE_LIST.filter((a) => {
-    const sample = WEAPON_CATALOG.find((w) => w.archetype === a.id);
-    return sample ? sample.allowedClasses.includes(profile.bodyClass) : false;
-  });
+  // Only show weapon archetypes allowed by the currently selected body class (MP weapons are Witch-only)
+  const effectiveWeapons = getAllEffectiveWeapons();
+  const allowedArchetypes = WEAPON_ARCHETYPE_LIST.filter((a) =>
+    effectiveWeapons.some((w) => w.archetype === a.id && canClassEquipWeapon(w, profile.bodyClass))
+  );
 
   // Reset archetype filter if class change made it invalid
   useEffect(() => {
@@ -322,7 +354,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
   // Append weapon (duplicates allowed, NO slot cap — stack up to weight limit!)
   const addWeaponEquip = (weaponId: string) => {
     const def = getWeaponById(weaponId);
-    if (!def.allowedClasses.includes(profile.bodyClass)) return;
+    if (!canClassEquipWeapon(def, profile.bodyClass)) return;
     if (!profile.ownedWeapons[weaponId]) return;
     onUpdateProfile({
       ...profile,
@@ -347,8 +379,8 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
     removeWeaponSlot(idx);
   };
 
-  const classWeaponCount = getAllEffectiveWeapons().filter((w) =>
-    w.allowedClasses.includes(profile.bodyClass)
+  const classWeaponCount = effectiveWeapons.filter((w) =>
+    canClassEquipWeapon(w, profile.bodyClass)
   ).length;
   const classArmorCount = getAllEffectiveArmors().filter(
     (a) => a.bodyClass === profile.bodyClass
@@ -1111,6 +1143,9 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                       </span>
                       <span>
                         <strong>体:</strong> {armor.name}
+                        <span className="ml-1.5 font-mono text-[11px] text-slate-600">
+                          (HP+{armor.hpBonus} / 火力+{armor.damageBonusPct}% / 遠耐性+{armor.rangedResistPct}% / 正面+{armor.frontResistPct}% / 回避+{armor.evasionPct}%)
+                        </span>
                       </span>
                       <span>
                         <strong>特殊:</strong> {special ? special.name : 'なし'}
@@ -1180,6 +1215,7 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                       { id: 'weapon', label: `武器 (${classWeaponCount})` },
                       { id: 'armor', label: `体装備 (${classArmorCount})` },
                       { id: 'special', label: `特殊兵装 (${classSpecialCount})` },
+                      { id: 'test', label: '試し撃ち・DPS確認' },
                     ] as const
                   ).map((st) => (
                     <button
@@ -1197,7 +1233,19 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                   ))}
                 </div>
 
-                {equipTab !== 'special' && (
+                {equipTab === 'test' && (
+                  <div className="bg-slate-50">
+                    <DpsTestLab
+                      mode="player"
+                      profile={profile}
+                      initialWeaponId={detailWeaponId}
+                      initialArmorId={detailArmorId}
+                      onLaunchTestRange={onLaunchTestRange}
+                    />
+                  </div>
+                )}
+
+                {equipTab !== 'special' && equipTab !== 'test' && (
                   <div className="space-y-2 border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
                     {equipTab === 'weapon' && (
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1214,9 +1262,9 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                         </button>
                         {allowedArchetypes
                           .filter((a) =>
-                            getAllEffectiveWeapons().some(
+                            effectiveWeapons.some(
                               (w) =>
-                                w.allowedClasses.includes(profile.bodyClass) &&
+                                canClassEquipWeapon(w, profile.bodyClass) &&
                                 w.archetype === a.id &&
                                 (profile.ownedWeapons[w.id] || 0) > 0
                             )
@@ -1252,9 +1300,9 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                         {TIER_DEFS.map((t, i) => ({ t, i }))
                           .filter(({ i }) =>
                             equipTab === 'weapon'
-                              ? getAllEffectiveWeapons().some(
+                              ? effectiveWeapons.some(
                                   (w) =>
-                                    w.allowedClasses.includes(profile.bodyClass) &&
+                                    canClassEquipWeapon(w, profile.bodyClass) &&
                                     w.tierIndex === i &&
                                     (profile.ownedWeapons[w.id] || 0) > 0
                                 )
@@ -1275,241 +1323,544 @@ export const BaseHubModal: React.FC<BaseHubModalProps> = ({
                   </div>
                 )}
 
-                <div className="sheet-scroll max-h-[460px] overflow-auto">
-                  {equipTab === 'weapon' && (
-                    <table className="w-full text-left text-xs">
-                      <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 border-b border-slate-200">
-                        <tr>
-                          <th className="px-2 py-2 font-medium whitespace-nowrap">装備</th>
-                          <th className="px-2 py-2 w-9 text-center">絵</th>
-                          <th className="px-2.5 py-2 font-medium whitespace-nowrap">武器名</th>
-                          <th className="px-2.5 py-2 font-medium text-right whitespace-nowrap">威力 / 射程 / 爆風</th>
-                          <th className="px-2.5 py-2 font-medium text-right whitespace-nowrap">装弾 / リロード / 弾数</th>
-                          <th className="px-2 py-2 font-medium text-right whitespace-nowrap">重量</th>
-                          <th className="px-2 py-2 font-medium text-right whitespace-nowrap">研究</th>
-                          <th className="px-3 py-2 font-medium">特徴・説明</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {getAllEffectiveWeapons()
-                          .filter((w) => {
-                            if (!w.allowedClasses.includes(profile.bodyClass)) return false;
-                            if (!(profile.ownedWeapons[w.id] > 0)) return false;
-                            if (wArchFilter !== 'all' && w.archetype !== wArchFilter) return false;
-                            if (wTierFilter !== 'all' && String(w.tierIndex) !== wTierFilter) return false;
-                            return true;
-                          })
-                          .slice(0, 180)
-                          .map((w) => {
-                            const count = profile.ownedWeapons[w.id] || 0;
-                            const owned = count > 0;
-                            const equippedCount = profile.equippedWeaponIds.filter((id) => id === w.id).length;
-                            const bonusPct = getResearchBonusPct(count);
-                            return (
-                              <tr
-                                key={w.id}
-                                className={equippedCount > 0 ? 'bg-blue-50/70' : !owned ? 'bg-slate-50/50 text-slate-400' : 'bg-white'}
-                              >
-                                <td className="px-2 py-1.5 whitespace-nowrap">
-                                  <div className="flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={!owned}
-                                      onClick={() => addWeaponEquip(w.id)}
-                                      className={`rounded px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
-                                        owned
-                                          ? equippedCount > 0
-                                            ? 'bg-blue-600 text-white hover:bg-blue-700'
-                                            : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-                                          : 'text-slate-400 cursor-not-allowed'
-                                      }`}
-                                    >
-                                      {!owned ? '未所持' : equippedCount > 0 ? `+装備(${equippedCount})` : '+装備'}
-                                    </button>
-                                    {equippedCount > 0 && profile.equippedWeaponIds.length > 1 && (
+                <div className="flex flex-col lg:flex-row">
+                  <div className="sheet-scroll min-w-0 flex-1 max-h-[480px] overflow-auto">
+                    {equipTab === 'weapon' && (
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="px-2 py-2 font-medium whitespace-nowrap">装備</th>
+                            <th className="px-2 py-2 w-9 text-center">絵</th>
+                            <th className="px-2.5 py-2 font-medium whitespace-nowrap">武器名</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">威力</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap text-blue-700">DPS(30s)</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">射程</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">連射</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">爆風</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">弾/リロード/総弾</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">重量</th>
+                            {profile.bodyClass === 'witch' && (
+                              <th className="px-2 py-2 font-medium text-right whitespace-nowrap">MP</th>
+                            )}
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">研究</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {(() => {
+                            const visibleWeapons = effectiveWeapons
+                              .filter((w) => {
+                                if (!canClassEquipWeapon(w, profile.bodyClass)) return false;
+                                if (!(profile.ownedWeapons[w.id] > 0)) return false;
+                                if (wArchFilter !== 'all' && w.archetype !== wArchFilter) return false;
+                                if (wTierFilter !== 'all' && String(w.tierIndex) !== wTierFilter) return false;
+                                return true;
+                              })
+                              .slice(0, 180);
+                            return visibleWeapons.map((w) => {
+                              const count = profile.ownedWeapons[w.id] || 0;
+                              const owned = count > 0;
+                              const equippedCount = profile.equippedWeaponIds.filter((id) => id === w.id).length;
+                              const bonusPct = getResearchBonusPct(count);
+                              const isDetail = detailWeaponId === w.id;
+                              return (
+                                <tr
+                                  key={w.id}
+                                  onClick={() => setDetailWeaponId(w.id)}
+                                  className={`cursor-pointer transition-colors hover:bg-blue-50/60 ${
+                                    isDetail
+                                      ? 'bg-blue-100/80'
+                                      : equippedCount > 0
+                                      ? 'bg-blue-50/40'
+                                      : 'bg-white'
+                                  }`}
+                                >
+                                  <td
+                                    className="px-2 py-1.5 whitespace-nowrap"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div className="flex items-center gap-1">
                                       <button
                                         type="button"
-                                        onClick={() => removeOneWeaponById(w.id)}
-                                        className="rounded border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100 whitespace-nowrap"
-                                        title="この武器を1本外す"
+                                        disabled={!owned}
+                                        onClick={() => {
+                                          setDetailWeaponId(w.id);
+                                          addWeaponEquip(w.id);
+                                        }}
+                                        className={`rounded px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                                          owned
+                                            ? equippedCount > 0
+                                              ? 'bg-blue-600 text-white hover:bg-blue-700'
+                                              : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                                            : 'text-slate-400 cursor-not-allowed'
+                                        }`}
                                       >
-                                        -外す
+                                        {equippedCount > 0 ? `+装備(${equippedCount})` : '+装備'}
                                       </button>
+                                      {equippedCount > 0 && profile.equippedWeaponIds.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => removeOneWeaponById(w.id)}
+                                          className="rounded border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                                          title="この武器を1本外す"
+                                        >
+                                          -外す
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="px-2 py-1.5 text-center">
+                                    <div className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white">
+                                      <WeaponIconSvg
+                                        iconType={w.iconType}
+                                        size={17}
+                                        accent={w.elementless ? '#c026d3' : '#2563eb'}
+                                      />
+                                    </div>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 whitespace-nowrap">
+                                    <span className="font-semibold text-slate-900">{w.name}</span>
+                                    {w.elementless && (
+                                      <span className="ml-1 rounded bg-fuchsia-100 px-1 py-0.5 text-[10px] font-medium text-fuchsia-800">
+                                        無属性
+                                      </span>
                                     )}
-                                  </div>
-                                </td>
-                                <td className="px-2 py-1.5 text-center">
-                                  <div className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white">
-                                    <WeaponIconSvg
-                                      iconType={w.iconType}
-                                      size={17}
-                                      accent={w.elementless ? '#c026d3' : '#2563eb'}
-                                    />
-                                  </div>
-                                </td>
-                                <td className="px-2.5 py-1.5 whitespace-nowrap">
-                                  <span className={`font-semibold ${owned ? 'text-slate-900' : 'text-slate-400'}`}>
-                                    {w.name}
-                                  </span>
-                                  {w.elementless && (
-                                    <span className="ml-1 rounded bg-fuchsia-100 px-1 py-0.5 text-[10px] font-medium text-fuchsia-800">
-                                      無属性
-                                    </span>
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap font-semibold">
+                                    {w.damage}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap font-semibold text-blue-700">
+                                    {computeWeapon30sDps(w).dps}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {w.range.toFixed(1)}m
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {w.fireCooldown.toFixed(2)}s
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {w.aoeRadius > 0 ? `${w.aoeRadius.toFixed(1)}m` : '—'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {w.magSize > 0 ? `${w.magSize}発` : '—'} /{' '}
+                                    {w.reloadTime > 0 ? `${w.reloadTime}s` : '—'} /{' '}
+                                    {w.maxUses !== null ? `${w.maxUses}` : '∞'}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums">{w.weight}</td>
+                                  {profile.bodyClass === 'witch' && (
+                                    <td className="px-2 py-1.5 text-right font-mono tabular-nums text-fuchsia-700">
+                                      {w.mpCost > 0 ? w.mpCost : '—'}
+                                    </td>
                                   )}
-                                </td>
-                                <td className="px-2.5 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
-                                  {w.damage} / {w.range.toFixed(1)}m / {w.knockback}
-                                </td>
-                                <td className="px-2.5 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
-                                  {w.magSize > 0 ? `${w.magSize}発` : '—'} /{' '}
-                                  {w.reloadTime > 0 ? `${w.reloadTime}s` : '—'} /{' '}
-                                  {w.maxUses !== null ? `${w.maxUses}` : '∞'}
-                                </td>
-                                <td className="px-2 py-1.5 text-right font-mono tabular-nums">{w.weight}</td>
-                                <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
-                                  {owned ? `${count}(+${bonusPct}%)` : '—'}
-                                </td>
-                                <td className="px-3 py-1.5 text-[11px] text-slate-500 max-w-[260px] truncate" title={w.description}>
-                                  {w.description}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                      </tbody>
-                    </table>
-                  )}
+                                  <td className="px-2 py-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {`${count}(+${bonusPct}%)`}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })()}
+                        </tbody>
+                      </table>
+                    )}
 
-                  {equipTab === 'armor' && (
-                    <table className="w-full text-left text-xs">
-                      <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 border-b border-slate-200">
-                        <tr>
-                          <th className="px-3 py-2 font-medium">体装備名</th>
-                          <th className="px-3 py-2 font-medium">クラス / 重量上限</th>
-                          <th className="px-3 py-2 font-medium">特徴</th>
-                          <th className="px-3 py-2 font-medium text-right">研究 (被ダメ-1%/100)</th>
-                          <th className="px-3 py-2 font-medium text-right">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {getAllEffectiveArmors()
-                          .filter((a) => {
-                            if (a.bodyClass !== profile.bodyClass) return false;
-                            if (!(profile.ownedArmors[a.id] > 0)) return false;
-                            if (wTierFilter !== 'all' && String(a.tierIndex) !== wTierFilter) return false;
+                    {equipTab === 'armor' && (
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="px-2.5 py-2 font-medium whitespace-nowrap">操作</th>
+                            <th className="px-2.5 py-2 font-medium whitespace-nowrap">体装備名</th>
+                            <th className="px-2 py-2 font-medium whitespace-nowrap">特徴</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">重量上限</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">HP補正</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">火力%</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">飛翔%</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">遠耐性%</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">正面%</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">回避%</th>
+                            <th className="px-2 py-2 font-medium text-right whitespace-nowrap">研究</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
+                          {getAllEffectiveArmors()
+                            .filter((a) => {
+                              if (a.bodyClass !== profile.bodyClass) return false;
+                              if (!(profile.ownedArmors[a.id] > 0)) return false;
+                              if (wTierFilter !== 'all' && String(a.tierIndex) !== wTierFilter) return false;
+                              return true;
+                            })
+                            .map((a) => {
+                              const count = profile.ownedArmors[a.id] || 0;
+                              const equipped = profile.equippedArmorId === a.id;
+                              const bonusPct = getResearchBonusPct(count);
+                              const isDetail = detailArmorId === a.id;
+                              return (
+                                <tr
+                                  key={a.id}
+                                  onClick={() => setDetailArmorId(a.id)}
+                                  className={`cursor-pointer transition-colors hover:bg-blue-50/60 ${
+                                    isDetail
+                                      ? 'bg-blue-100/80'
+                                      : equipped
+                                      ? 'bg-blue-50/40'
+                                      : 'bg-white'
+                                  }`}
+                                >
+                                  <td
+                                    className="px-2.5 py-1.5 font-sans whitespace-nowrap"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={equipped}
+                                      onClick={() => {
+                                        setDetailArmorId(a.id);
+                                        onUpdateProfile({ ...profile, equippedArmorId: a.id });
+                                      }}
+                                      className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                                        equipped
+                                          ? 'bg-blue-600 text-white'
+                                          : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      {equipped ? '装備中' : '装備'}
+                                    </button>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 font-sans whitespace-nowrap">
+                                    <div className="font-semibold text-slate-900">{a.name}</div>
+                                    <div className="text-[10px] text-slate-500">
+                                      ★{a.rarity} · {a.tierLabel} · 最低倍率 {a.dropMinMultiplier}×
+                                    </div>
+                                  </td>
+                                  <td className="px-2 py-1.5 font-sans text-[11px] text-slate-600 whitespace-nowrap">
+                                    {a.variantLabel}
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right">{a.weightLimit}</td>
+                                  <td className="px-2 py-1.5 text-right">+{a.hpBonus}</td>
+                                  <td className="px-2 py-1.5 text-right">{a.damageBonusPct}%</td>
+                                  <td className="px-2 py-1.5 text-right">{a.flightDurationPct}%</td>
+                                  <td className="px-2 py-1.5 text-right">{a.rangedResistPct}%</td>
+                                  <td className="px-2 py-1.5 text-right">{a.frontResistPct}%</td>
+                                  <td className="px-2 py-1.5 text-right">{a.evasionPct}%</td>
+                                  <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                                    {`${count}(-${bonusPct}%)`}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                        </tbody>
+                      </table>
+                    )}
+
+                    {equipTab === 'special' && (
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">特殊兵装名</th>
+                            <th className="px-3 py-2 font-medium">対象</th>
+                            <th className="px-3 py-2 font-medium">効果</th>
+                            <th className="px-3 py-2 font-medium text-right">回数 / CD / 重量</th>
+                            <th className="px-3 py-2 font-medium text-right">研究 (HP+1%/100)</th>
+                            <th className="px-3 py-2 font-medium text-right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {SPECIAL_CATALOG.filter((s) => {
+                            if (!s.allowedClasses.includes(profile.bodyClass)) return false;
+                            if (!(profile.ownedSpecials[s.id] > 0)) return false;
                             return true;
-                          })
-                          .map((a) => {
-                            const count = profile.ownedArmors[a.id] || 0;
+                          }).map((s) => {
+                            const count = profile.ownedSpecials[s.id] || 0;
                             const owned = count > 0;
-                            const equipped = profile.equippedArmorId === a.id;
+                            const equipped = profile.equippedSpecialId === s.id;
                             const bonusPct = getResearchBonusPct(count);
                             return (
                               <tr
-                                key={a.id}
+                                key={s.id}
                                 className={equipped ? 'bg-blue-50/70' : !owned ? 'bg-slate-50/50 text-slate-400' : 'bg-white'}
                               >
                                 <td className="px-3 py-2">
-                                  <div className={`font-semibold ${owned ? 'text-slate-900' : 'text-slate-400'}`}>{a.name}</div>
-                                  <div className="text-[11px] text-slate-500">★{a.rarity} · 最低倍率 {a.dropMinMultiplier}×</div>
+                                  <div className={`font-semibold ${owned ? 'text-slate-900' : 'text-slate-400'}`}>{s.name}</div>
+                                  <div className="text-[11px] text-slate-500">★{s.rarity}</div>
                                 </td>
-                                <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
-                                  {BODY_CLASS_BASE[a.bodyClass].label} / 重量{a.weightLimit}
+                                <td className="px-3 py-2 whitespace-nowrap text-[11px]">
+                                  {s.allowedClasses.map((c) => BODY_CLASS_BASE[c].label).join('/')}
                                 </td>
-                                <td className="px-3 py-2 text-[11px] text-slate-600">{a.description}</td>
+                                <td className="px-3 py-2 text-[11px] text-slate-600">{s.description}</td>
                                 <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                  {owned ? `${count}個 (-${bonusPct}%)` : '未所持'}
+                                  {s.maxUses}回 / {s.cooldown}s / {s.weight}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                  {owned ? `${count}個 (+${bonusPct}%)` : '未所持'}
                                 </td>
                                 <td className="px-3 py-2 text-right">
                                   <button
                                     type="button"
-                                    disabled={!owned || equipped}
-                                    onClick={() => onUpdateProfile({ ...profile, equippedArmorId: a.id })}
+                                    disabled={!owned}
+                                    onClick={() =>
+                                      onUpdateProfile({
+                                        ...profile,
+                                        equippedSpecialId: equipped ? null : s.id,
+                                      })
+                                    }
                                     className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
                                       equipped
-                                        ? 'bg-blue-600 text-white'
+                                        ? 'bg-blue-600 text-white hover:bg-blue-700'
                                         : owned
                                         ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
                                         : 'text-slate-400 cursor-not-allowed'
                                     }`}
                                   >
-                                    {equipped ? '装備中' : !owned ? '未所持' : '装備'}
+                                    {equipped ? '解除' : !owned ? '未所持' : '装備'}
                                   </button>
                                 </td>
                               </tr>
                             );
                           })}
-                      </tbody>
-                    </table>
-                  )}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
 
-                  {equipTab === 'special' && (
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                        <tr>
-                          <th className="px-3 py-2 font-medium">特殊兵装名</th>
-                          <th className="px-3 py-2 font-medium">対象</th>
-                          <th className="px-3 py-2 font-medium">効果</th>
-                          <th className="px-3 py-2 font-medium text-right">回数 / CD / 重量</th>
-                          <th className="px-3 py-2 font-medium text-right">研究 (HP+1%/100)</th>
-                          <th className="px-3 py-2 font-medium text-right">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {SPECIAL_CATALOG.filter((s) => {
-                          if (!s.allowedClasses.includes(profile.bodyClass)) return false;
-                          if (!(profile.ownedSpecials[s.id] > 0)) return false;
-                          return true;
-                        }).map((s) => {
-                          const count = profile.ownedSpecials[s.id] || 0;
-                          const owned = count > 0;
-                          const equipped = profile.equippedSpecialId === s.id;
-                          const bonusPct = getResearchBonusPct(count);
+                  {/* Read-only Detail Panel (Weapon / Armor) */}
+                  {equipTab === 'weapon' && (() => {
+                    const candidate = effectiveWeapons.find(
+                      (w) =>
+                        w.id === detailWeaponId &&
+                        canClassEquipWeapon(w, profile.bodyClass) &&
+                        (profile.ownedWeapons[w.id] || 0) > 0
+                    );
+                    const w =
+                      candidate ||
+                      effectiveWeapons.find(
+                        (item) =>
+                          canClassEquipWeapon(item, profile.bodyClass) &&
+                          (profile.ownedWeapons[item.id] || 0) > 0
+                      );
+                    if (!w) return null;
+                    const count = profile.ownedWeapons[w.id] || 0;
+                    const bonusPct = getResearchBonusPct(count);
+                    const equippedCount = profile.equippedWeaponIds.filter((id) => id === w.id).length;
+                    const elemLabel = w.elementless
+                      ? '無属性（魔法・全層命中）'
+                      : w.defaultElement === 'blue'
+                      ? '青属性（空＋地上）'
+                      : w.defaultElement === 'yellow'
+                      ? '黄属性（地中潜伏）'
+                      : '黒属性（地上）';
+                    return (
+                      <aside className="sheet-scroll w-full lg:w-80 shrink-0 max-h-[480px] overflow-y-auto border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50 p-3.5 text-xs space-y-3">
+                        <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-slate-300 bg-white">
+                              <WeaponIconSvg
+                                iconType={w.iconType}
+                                size={26}
+                                accent={w.elementless ? '#c026d3' : '#2563eb'}
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 text-sm leading-snug break-words">
+                                {w.name}
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-500">
+                                {w.archetypeLabel} · {w.variantLabel} · {w.tierLabel} · ★{w.rarity}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                          <span
+                            className={`rounded px-1.5 py-0.5 ${
+                              w.elementless
+                                ? 'bg-fuchsia-100 text-fuchsia-800'
+                                : w.defaultElement === 'blue'
+                                ? 'bg-blue-100 text-blue-800'
+                                : w.defaultElement === 'yellow'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-200 text-slate-800'
+                            }`}
+                          >
+                            {elemLabel}
+                          </span>
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800 font-mono">
+                            所持 {count}個 / 研究火力 +{bonusPct}%
+                          </span>
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-slate-700 font-mono">
+                            ドロップ最低倍率 {w.dropMinMultiplier}×
+                          </span>
+                        </div>
+
+                        {(() => {
+                          const dpsInfo = computeWeapon30sDps(w);
+                          const effDpsInfo = computeWeapon30sDps(w, {
+                            damageMultiplier: (1 + armor.damageBonusPct / 100) * (1 + bonusPct / 100),
+                          });
                           return (
-                            <tr
-                              key={s.id}
-                              className={equipped ? 'bg-blue-50/70' : !owned ? 'bg-slate-50/50 text-slate-400' : 'bg-white'}
-                            >
-                              <td className="px-3 py-2">
-                                <div className={`font-semibold ${owned ? 'text-slate-900' : 'text-slate-400'}`}>{s.name}</div>
-                                <div className="text-[11px] text-slate-500">★{s.rarity}</div>
-                              </td>
-                              <td className="px-3 py-2 whitespace-nowrap text-[11px]">
-                                {s.allowedClasses.map((c) => BODY_CLASS_BASE[c].label).join('/')}
-                              </td>
-                              <td className="px-3 py-2 text-[11px] text-slate-600">{s.description}</td>
-                              <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                {s.maxUses}回 / {s.cooldown}s / {s.weight}
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                {owned ? `${count}個 (+${bonusPct}%)` : '未所持'}
-                              </td>
-                              <td className="px-3 py-2 text-right">
-                                <button
-                                  type="button"
-                                  disabled={!owned}
-                                  onClick={() =>
-                                    onUpdateProfile({
-                                      ...profile,
-                                      equippedSpecialId: equipped ? null : s.id,
-                                    })
-                                  }
-                                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                                    equipped
-                                      ? 'bg-blue-600 text-white hover:bg-blue-700'
-                                      : owned
-                                      ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                                      : 'text-slate-400 cursor-not-allowed'
-                                  }`}
-                                >
-                                  {equipped ? '解除' : !owned ? '未所持' : '装備'}
-                                </button>
-                              </td>
-                            </tr>
+                            <div className="rounded border border-blue-200 bg-blue-50/80 p-2.5 font-mono text-[11px] space-y-1">
+                              <div className="flex items-baseline justify-between">
+                                <span className="font-sans font-bold text-blue-900">
+                                  30秒継続火力 (DPS・非チャージ)
+                                </span>
+                                <span className="text-sm font-bold text-blue-950">
+                                  {dpsInfo.dps} / 秒
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap justify-between gap-x-2 text-[10px] text-blue-800">
+                                <span>30s計: {dpsInfo.totalDamage} dmg ({dpsInfo.shotsFired}発 / リロ{dpsInfo.reloadCount})</span>
+                                <span>実効(防具/研究込): {effDpsInfo.dps}/秒</span>
+                              </div>
+                              {w.mpCost > 0 && (
+                                <div className="text-[10px] font-semibold text-fuchsia-800">
+                                  消費MP効率: {dpsInfo.damagePerMp} dmg/MP（500MP最大 {dpsInfo.maxMpPoolDamage} dmg）
+                                </div>
+                              )}
+                              <div className="text-[10px] text-slate-600">
+                                制限要因: {dpsInfo.limitedBy === 'ammo' ? '総弾数切れ' : dpsInfo.limitedBy === 'mp' ? 'MP不足' : '30秒時間枠'}
+                              </div>
+                            </div>
                           );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
+                        })()}
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <ReadOnlyStat label="攻撃力 (基本威力)" value={`${w.damage}`} accent="text-slate-900" />
+                          <ReadOnlyStat label="射程 / 攻撃範囲" value={`${w.range.toFixed(1)} m`} />
+                          <ReadOnlyStat label="連射間隔" value={`${w.fireCooldown.toFixed(2)} 秒`} />
+                          <ReadOnlyStat label="リロード時間" value={w.reloadTime > 0 ? `${w.reloadTime.toFixed(1)} 秒` : 'なし'} />
+                          <ReadOnlyStat label="マガジン弾数" value={w.magSize > 0 ? `${w.magSize} 発` : '不要'} />
+                          <ReadOnlyStat label="総弾数" value={w.maxUses !== null ? `${w.maxUses}` : '∞'} />
+                          <ReadOnlyStat label="ノックバック (爆風)" value={`${w.knockback}`} />
+                          <ReadOnlyStat label="効果範囲 AoE" value={w.aoeRadius > 0 ? `${w.aoeRadius.toFixed(1)} m` : 'なし'} />
+                          <ReadOnlyStat label="弾速" value={w.bulletSpeed > 0 ? `${w.bulletSpeed.toFixed(1)} マス/秒` : '近接/即時'} />
+                          <ReadOnlyStat label="重量" value={`${w.weight}`} />
+                          <ReadOnlyStat
+                            label="消費MP"
+                            value={w.mpCost > 0 ? `${w.mpCost} (ウィッチ専用)` : '0'}
+                            accent={w.mpCost > 0 ? 'text-fuchsia-700' : 'text-slate-900'}
+                          />
+                          <ReadOnlyStat label="同時発射数" value={`${w.spreadCount}`} />
+                        </div>
+
+                        <div className="rounded border border-fuchsia-200 bg-fuchsia-50/70 p-2.5 space-y-1">
+                          <div className="text-[11px] font-bold text-fuchsia-900">溜め（チャージ）性能</div>
+                          <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-fuchsia-950">
+                            <div>時間: {w.chargeTime > 0 ? `${w.chargeTime.toFixed(2)} 秒` : 'なし'}</div>
+                            <div>効果: {CHARGE_EFFECT_LABELS[w.chargeEffect]}</div>
+                          </div>
+                          {w.chargeDescription && (
+                            <p className="text-[11px] leading-relaxed text-fuchsia-900/90">
+                              {w.chargeDescription}
+                            </p>
+                          )}
+                        </div>
+
+                        <div>
+                          <div className="mb-1 text-[10px] font-semibold text-slate-600">装備可能クラス</div>
+                          <div className="flex flex-wrap gap-1">
+                            {w.allowedClasses.map((cls) => (
+                              <span
+                                key={cls}
+                                className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700"
+                              >
+                                {BODY_CLASS_BASE[cls].label}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="rounded border border-slate-200 bg-white p-2 text-[11px] leading-relaxed text-slate-700">
+                          {w.description}
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => addWeaponEquip(w.id)}
+                            className="flex-1 rounded bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                          >
+                            {equippedCount > 0 ? `+装備を追加 (${equippedCount}本装備中)` : '+この武器を装備'}
+                          </button>
+                          {equippedCount > 0 && profile.equippedWeaponIds.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeOneWeaponById(w.id)}
+                              className="rounded border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                            >
+                              -1本外す
+                            </button>
+                          )}
+                        </div>
+                      </aside>
+                    );
+                  })()}
+
+                  {equipTab === 'armor' && (() => {
+                    const effectiveArmors = getAllEffectiveArmors();
+                    const candidate = effectiveArmors.find(
+                      (a) =>
+                        a.id === detailArmorId &&
+                        a.bodyClass === profile.bodyClass &&
+                        (profile.ownedArmors[a.id] || 0) > 0
+                    );
+                    const a =
+                      candidate ||
+                      effectiveArmors.find(
+                        (item) =>
+                          item.bodyClass === profile.bodyClass &&
+                          (profile.ownedArmors[item.id] || 0) > 0
+                      );
+                    if (!a) return null;
+                    const count = profile.ownedArmors[a.id] || 0;
+                    const bonusPct = getResearchBonusPct(count);
+                    const equipped = profile.equippedArmorId === a.id;
+                    return (
+                      <aside className="sheet-scroll w-full lg:w-80 shrink-0 max-h-[480px] overflow-y-auto border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50 p-3.5 text-xs space-y-3">
+                        <div className="border-b border-slate-200 pb-2.5">
+                          <div className="font-bold text-slate-900 text-sm leading-snug">{a.name}</div>
+                          <div className="font-mono text-[10px] text-slate-500">
+                            {BODY_CLASS_BASE[a.bodyClass].label} · {a.variantLabel} · {a.tierLabel} · ★{a.rarity}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800 font-mono">
+                            所持 {count}個 / 被ダメ -{bonusPct}%
+                          </span>
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-slate-700 font-mono">
+                            ドロップ最低倍率 {a.dropMinMultiplier}×
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <ReadOnlyStat label="装備可能重量" value={`${a.weightLimit}`} />
+                          <ReadOnlyStat label="HPボーナス" value={`+${a.hpBonus}`} />
+                          <ReadOnlyStat label="移動速度倍率" value={`${a.speedMult.toFixed(2)}×`} />
+                          <ReadOnlyStat label="火力補正" value={`+${a.damageBonusPct}%`} />
+                          <ReadOnlyStat label="飛翔効率" value={`+${a.flightDurationPct}%`} />
+                          <ReadOnlyStat label="遠距離耐性" value={`+${a.rangedResistPct}%`} />
+                          <ReadOnlyStat label="正面軽減" value={`+${a.frontResistPct}%`} />
+                          <ReadOnlyStat label="ダッシュ補正" value={`+${a.dashBonusPct}%`} />
+                          <ReadOnlyStat label="回避率" value={`+${a.evasionPct}%`} />
+                        </div>
+
+                        <div className="rounded border border-slate-200 bg-white p-2 text-[11px] leading-relaxed text-slate-700">
+                          {a.description}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={equipped}
+                          onClick={() => onUpdateProfile({ ...profile, equippedArmorId: a.id })}
+                          className={`w-full rounded px-3 py-1.5 text-xs font-semibold ${
+                            equipped
+                              ? 'bg-slate-200 text-slate-600 cursor-default'
+                              : 'bg-blue-600 text-white hover:bg-blue-700'
+                          }`}
+                        >
+                          {equipped ? '現在装備中' : 'この体装備を装備'}
+                        </button>
+                      </aside>
+                    );
+                  })()}
                 </div>
               </section>
             </div>

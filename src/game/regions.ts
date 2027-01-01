@@ -384,8 +384,8 @@ export function getStagePhaseInfo(stageId: number): {
       phase: 'defense',
       episodeInRegion: ep,
       label: 'サーバー防衛戦',
-      warning: '中央の防衛サーバーから半径5マス以内を維持して90秒間耐え抜け！5秒毎の波状攻撃で敵が接触するとロックが進行（100%で敗北）。',
-      recommended: '連射武器・範囲制圧・ノックバック武器',
+      warning: '中央の防衛サーバーから半径8マス以内を維持して90秒間耐え抜け！5秒毎の波状攻撃で敵が接触・爆発物の爆風が命中するとロックが進行（100%で敗北）。',
+      recommended: '連射武器・単発精度武器・ノックバック武器（サーバー付近での爆破注意）',
     };
   }
   if (ep <= 5) {

@@ -7,6 +7,11 @@ import type {
   WeaponCategory,
   WeaponIconType,
 } from './types';
+import { computeWeapon30sDps } from './weaponStats';
+
+/** Baseline 30s DPS for a Tier-0 (VeryEasy) single-target mid-range weapon of weight 8. */
+export const BASE_TIER0_DPS = 70;
+export const REFERENCE_WEAPON_WEIGHT = 8;
 
 export const TIER_DEFS = [
   { key: 'VeryEasy', label: 'VeryEasy', suffix: 'Mk-I', dmgMult: 1, rarity: 1, minMult: 1 },
@@ -226,6 +231,8 @@ interface ArchetypeBlueprint {
   chargeDescription: string;
   mpCost: number;
   weight: number;
+  /** Combined role balance multiplier relative to neutral mid-range single-target weight-8 baseline (1.0). */
+  dpsRoleMult: number;
   allowedClasses: BodyClass[];
   isMelee: boolean;
   spreadCount: number;
@@ -259,7 +266,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'power_range',
     chargeDescription: '溜めで斬撃威力と間合いを拡大',
     mpCost: 0,
-    weight: 3,
+    weight: 4,
+    // Light sub (0.5x weight * 0.5x light-cut) * short-range (1.45x) => ~0.36x baseline
+    dpsRoleMult: 0.72,
     allowedClasses: ['knight', 'thief'],
     isMelee: true,
     spreadCount: 1,
@@ -287,7 +296,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'throw_distance',
     chargeDescription: '溜め時間に応じて投擲距離が延長（最大1.9倍）',
     mpCost: 0,
-    weight: 3,
+    weight: 4,
+    // Light (0.5x) * AoE (0.45x) * 10-ammo scarce (2.2x) => ~0.50x baseline (~35 DPS, ~105/throw)
+    dpsRoleMult: 0.99,
     allowedClasses: ['knight', 'tank', 'thief', 'witch'],
     isMelee: false,
     spreadCount: 1,
@@ -315,7 +326,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'slam_blast',
     chargeDescription: '溜めで衝撃波範囲とノックバック・威力を大幅強化',
     mpCost: 0,
-    weight: 7,
+    weight: 8,
+    // Main weight 8 (1.0x) * short-range melee (1.30x)
+    dpsRoleMult: 1.30,
     allowedClasses: ['knight', 'tank'],
     isMelee: true,
     spreadCount: 1,
@@ -342,7 +355,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'power_range',
     chargeDescription: '溜めで貫通突き距離と威力を強化',
     mpCost: 0,
-    weight: 4,
+    weight: 7,
+    // Main weight 7 (0.875x) * short-mid melee (1.25x)
+    dpsRoleMult: 1.25,
     allowedClasses: ['knight', 'tank'],
     isMelee: true,
     spreadCount: 1,
@@ -369,7 +384,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'power_range',
     chargeDescription: '溜めで矢の威力・射程・弾速が大幅上昇',
     mpCost: 0,
-    weight: 3,
+    weight: 7,
+    // Main weight 7 (0.875x) * neutral long-range (1.0x)
+    dpsRoleMult: 1.0,
     allowedClasses: ['knight', 'thief', 'witch'],
     isMelee: false,
     spreadCount: 1,
@@ -396,7 +413,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（即射）',
     mpCost: 0,
-    weight: 2,
+    weight: 4,
+    // Light sub (0.5x weight * 0.5x light-cut) * short-range (1.25x) => ~0.31x baseline (~22 DPS)
+    dpsRoleMult: 0.62,
     allowedClasses: ['knight', 'witch', 'tank', 'thief'],
     isMelee: false,
     spreadCount: 1,
@@ -425,7 +444,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（20発連射→15秒リロード）',
     mpCost: 0,
-    weight: 4,
+    weight: 8,
+    // Reference benchmark: main weight 8, mid-range single-target => 1.00x (70 DPS Tier-0)
+    dpsRoleMult: 1.0,
     allowedClasses: ['knight', 'tank', 'thief'],
     isMelee: false,
     spreadCount: 1,
@@ -452,7 +473,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（5発同時散弾）',
     mpCost: 0,
-    weight: 5,
+    weight: 8,
+    // Main weight 8 * spread (2.0x nominal full-hit; ~50% hit => ~1.0x) * short-range (1.15x)
+    dpsRoleMult: 2.30,
     allowedClasses: ['knight', 'tank'],
     isMelee: false,
     spreadCount: 5,
@@ -479,7 +502,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'power_range',
     chargeDescription: '溜め中スナイプモード（ズーム・射程+45%・威力+35%・貫通3体）',
     mpCost: 0,
-    weight: 6,
+    weight: 8,
+    // Main weight 8 * single-target non-piercing (2.2x) with 10-ammo scarcity
+    dpsRoleMult: 2.20,
     allowedClasses: ['knight', 'thief'],
     isMelee: false,
     spreadCount: 1,
@@ -506,8 +531,10 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'throw_distance',
     chargeDescription: '溜めで地雷の設置・投擲距離を延長',
     mpCost: 0,
-    weight: 3,
-    allowedClasses: ['knight', 'tank', 'thief'],
+    weight: 4,
+    // Light (0.5x) * AoE (0.45x) * 10-ammo scarce (2.4x) => ~0.54x baseline (~38 DPS)
+    dpsRoleMult: 1.08,
+    allowedClasses: ['thief'],
     isMelee: false,
     spreadCount: 1,
     spreadAngle: 0,
@@ -533,7 +560,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（40連続放射→12秒リロード）',
     mpCost: 0,
-    weight: 6,
+    weight: 8,
+    // Main weight 8 * AoE stream (0.45x) * short-range (1.25x) => ~0.56x baseline
+    dpsRoleMult: 0.56,
     allowedClasses: ['knight', 'tank'],
     isMelee: false,
     spreadCount: 1,
@@ -560,8 +589,10 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'slam_blast',
     chargeDescription: '溜めで衝撃波バッシュ強化（前方弾を消去）',
     mpCost: 0,
-    weight: 7,
-    allowedClasses: ['knight', 'tank'],
+    weight: 8,
+    // Heavy defensive utility shield: low offense (0.30x)
+    dpsRoleMult: 0.30,
+    allowedClasses: ['tank'],
     isMelee: true,
     spreadCount: 1,
     spreadAngle: 0,
@@ -587,7 +618,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（超高速連撃）',
     mpCost: 0,
-    weight: 1,
+    weight: 2,
+    // Ultra-light (0.25x weight * 0.45x light-cut) * very short-range (1.65x) => ~0.19x baseline (~13 DPS)
+    dpsRoleMult: 0.74,
     allowedClasses: ['knight', 'thief', 'witch'],
     isMelee: true,
     spreadCount: 1,
@@ -614,7 +647,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'throw_distance',
     chargeDescription: '溜めで投擲距離と飛翔速度を延長',
     mpCost: 0,
-    weight: 1.5,
+    weight: 3,
+    // Light sub (0.375x weight * 0.50x light-cut) * neutral => ~0.19x baseline (~13 DPS)
+    dpsRoleMult: 0.50,
     allowedClasses: ['knight', 'thief', 'witch'],
     isMelee: false,
     spreadCount: 1,
@@ -641,7 +676,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（超爆風ロケット・残弾3）',
     mpCost: 0,
-    weight: 9,
+    weight: 10,
+    // Heavy (1.25x) * huge AoE (0.40x) * 3-ammo scarce trump card (2.0x) => 1.0x (~70 DPS, ~700/shot)
+    dpsRoleMult: 0.80,
     allowedClasses: ['knight', 'tank'],
     isMelee: false,
     spreadCount: 1,
@@ -668,7 +705,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（追尾支援射撃機を射出）',
     mpCost: 0,
-    weight: 4,
+    weight: 7,
+    // Main weight 7 (0.875x) * homing tracking penalty (0.40x) => ~0.35x baseline
+    dpsRoleMult: 0.40,
     allowedClasses: ['knight', 'witch', 'thief'],
     isMelee: false,
     spreadCount: 2,
@@ -686,7 +725,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     range: 9.2,
     bulletSpeed: HG_SPEED * 0.72,
     fireCooldown: 0.85,
-    reloadTime: 16.0,
+    reloadTime: 12.0,
     magSize: 1,
     maxUses: 3,
     aoeRadius: 2.0,
@@ -695,7 +734,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'power_range',
     chargeDescription: '溜めでロックオン誘導威力と射程を強化',
     mpCost: 0,
-    weight: 7,
+    weight: 9,
+    // Heavy (1.125x) * homing (0.35x) * AoE (0.45x) * 3-ammo scarce (2.8x) => ~0.50x baseline (~350/missile)
+    dpsRoleMult: 0.44,
     allowedClasses: ['knight', 'tank', 'thief'],
     isMelee: false,
     spreadCount: 1,
@@ -722,8 +763,10 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'throw_distance',
     chargeDescription: '溜めで投擲距離を伸ばし3方向へ高速旋回',
     mpCost: 0,
-    weight: 1.5,
-    allowedClasses: ['knight', 'thief', 'witch'],
+    weight: 3,
+    // Light (0.375x * 0.50x light-cut) * 3-way spread (2.0x nominal full-hit) => ~0.375x baseline
+    dpsRoleMult: 1.0,
+    allowedClasses: ['knight', 'thief'],
     isMelee: false,
     spreadCount: 3,
     spreadAngle: 0.22,
@@ -745,16 +788,18 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     maxUses: 9000,
     aoeRadius: 0.25,
     knockback: -5.5,
-    chargeTime: 0.7,
-    chargeEffect: 'power_range',
-    chargeDescription: '溜めで鋼線の射程・威力が増大（軽敵を引き寄せ）',
+    chargeTime: 0,
+    chargeEffect: 'none',
+    chargeDescription: '長押し移動で鋼線トラップを設置（スタミナ消費・威力が高いほど消費大・平均約2秒）',
     mpCost: 0,
-    weight: 2.5,
-    allowedClasses: ['knight', 'thief'],
+    weight: 4,
+    // Light (0.50x * 0.50x light-cut) * pull utility/short-mid (1.15x) => ~0.29x baseline
+    dpsRoleMult: 0.57,
+    allowedClasses: ['thief'],
     isMelee: false,
     spreadCount: 1,
     spreadAngle: 0,
-    baseDesc: '高張力ナノ鋼線を射出。敵を切り裂き軽く引き寄せる。',
+    baseDesc: '長押し移動した経路に20秒持続する鋼線トラップを設置。空中敵には無効・自分も触れるとダメージ（乗っている間1回・離れると再ヒット）。',
   },
   {
     archetype: 'hammer',
@@ -776,7 +821,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'slam_blast',
     chargeDescription: '溜めで重力爆風範囲・威力・吹飛し力を倍増',
     mpCost: 0,
-    weight: 9,
+    weight: 10,
+    // Heavy (1.25x) * short-range melee (1.25x) * blast AoE (0.50x) => ~0.78x baseline
+    dpsRoleMult: 0.625,
     allowedClasses: ['knight', 'tank'],
     isMelee: true,
     spreadCount: 1,
@@ -795,7 +842,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     range: 6.8,
     bulletSpeed: HG_SPEED * 2.2,
     fireCooldown: 0.45,
-    reloadTime: 6.0,
+    reloadTime: 1.5,
     magSize: 1,
     maxUses: null,
     aoeRadius: 0.9,
@@ -803,13 +850,15 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeTime: 1.4,
     chargeEffect: 'magic_power_area',
     chargeDescription: '溜め時間に応じて効果範囲と威力が大きく増幅（無属性・全層命中）',
-    mpCost: 26,
-    weight: 2.5,
-    allowedClasses: ['witch', 'knight'],
+    mpCost: 130,
+    weight: 3.5,
+    // Witch MP magic: light (0.4375x) * all-layer AoE (0.45x) => balanced around MP=130 (5x increase!)
+    dpsRoleMult: 1.15,
+    allowedClasses: ['witch'],
     isMelee: false,
     spreadCount: 1,
     spreadAngle: 0,
-    baseDesc: '属性を持たない純粋ダメージ魔法レーザー。全層命中で壁も削れる。',
+    baseDesc: '属性を持たない純粋ダメージ魔法レーザー。全層命中で壁も削れる（高MP消費・ウィッチ専用）。',
     unlockFirst: true,
   },
 ];
@@ -827,7 +876,6 @@ export function generateWeaponCatalog(): WeaponDef[] {
     for (let vIdx = 0; vIdx < STANDARD_VARIANTS.length; vIdx++) {
       const v = STANDARD_VARIANTS[vIdx];
       // Base stats for this archetype + variant (fixed across all 6 difficulty tiers!)
-      const varBaseDamage = Math.max(1, Math.round(bp.baseDamage * v.dmgMult));
       const range = round2(bp.range * v.rangeMult);
       const reloadTime = bp.reloadTime > 0 ? round2(bp.reloadTime * v.reloadMult) : 0;
       const fireCooldown = Math.max(0.06, round2(bp.fireCooldown * v.fireCdMult));
@@ -840,11 +888,35 @@ export function generateWeaponCatalog(): WeaponDef[] {
           : Math.max(1, Math.round(bp.maxUses * (v.usesMult ?? 1)));
       const knockback = round1(bp.knockback * v.kbMult);
       const aoeRadius = round2(Math.max(0, bp.aoeRadius > 0 || v.aoeAdd >= 0.4 ? bp.aoeRadius + v.aoeAdd : bp.aoeRadius));
-      const weight = Math.max(0.5, round1(bp.weight + v.weightAdd));
+      const weight = Math.max(1.0, round1(bp.weight + v.weightAdd * (bp.weight / REFERENCE_WEAPON_WEIGHT)));
       const bulletSpeed = bp.bulletSpeed > 0 ? round2(bp.bulletSpeed * (v.speedMult ?? 1)) : 0;
       const mpCost = bp.mpCost > 0 ? Math.max(1, Math.round(bp.mpCost * (v.mpMult ?? 1))) : 0;
       const chargeTime =
         bp.chargeTime > 0 ? round2(bp.chargeTime + (v.chargeTimeAdd ?? 0)) : 0;
+
+      // Calibrate Tier-0 per-shot damage directly from the 30-second DPS formula:
+      // targetDps = BASE_TIER0_DPS * (weight / 8) * bp.dpsRoleMult * variantFactor
+      const weightRatio = weight / REFERENCE_WEAPON_WEIGHT;
+      // Subtle variant character tweak on DPS while keeping tiers tightly balanced
+      const variantDpsMult =
+        vIdx === 0 ? 1.0 : vIdx === 1 ? 0.96 : vIdx === 2 ? 1.05 : vIdx === 3 ? 1.02 : 1.04;
+      const targetTier0Dps = Math.max(
+        4,
+        BASE_TIER0_DPS * weightRatio * bp.dpsRoleMult * variantDpsMult
+      );
+      const unitProbe = computeWeapon30sDps({
+        damage: 1000,
+        spreadCount: bp.spreadCount,
+        fireCooldown,
+        magSize,
+        reloadTime,
+        maxUses,
+        mpCost,
+      });
+      const varBaseDamage =
+        unitProbe.dps > 0
+          ? Math.max(1, Math.round((targetTier0Dps / unitProbe.dps) * 1000))
+          : Math.max(1, Math.round(bp.baseDamage * v.dmgMult));
 
       for (let tIdx = 0; tIdx < TIER_DEFS.length; tIdx++) {
         const tier = TIER_DEFS[tIdx];
@@ -884,7 +956,7 @@ export function generateWeaponCatalog(): WeaponDef[] {
           chargeDescription: bp.chargeDescription,
           mpCost,
           weight,
-          allowedClasses: [...bp.allowedClasses],
+          allowedClasses: mpCost > 0 ? ['witch'] : [...bp.allowedClasses],
           rarity: tier.rarity,
           dropMinMultiplier: tier.minMult,
           isMelee: bp.isMelee,

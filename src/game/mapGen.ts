@@ -548,15 +548,15 @@ function buildStageLayoutGrid(seed: number, stageId: number): StageLayoutGrid {
       addWallLine(MAP_SIZE - 26, MAP_SIZE - 18, MAP_SIZE - 18, MAP_SIZE - 18, 1, 1);
     } else if (phaseKind === 'defense') {
       // Wide central defense arena with server + player adjacent at (60,60), open 4-way wave lanes
-      carveDisc(dataServerX, dataServerY, 13);
-      addWallRing(dataServerX, dataServerY, 15, 1, [0, Math.PI / 2, Math.PI, Math.PI * 1.5, 0.78, 2.35, 3.92, 5.5]);
+      carveDisc(dataServerX, dataServerY, 15);
+      addWallRing(dataServerX, dataServerY, 16, 1, [0, Math.PI / 2, Math.PI, Math.PI * 1.5, 0.78, 2.35, 3.92, 5.5]);
       carveRect(dataServerX - 3, 4, dataServerX + 3, MAP_SIZE - 5);
       carveRect(4, dataServerY - 3, MAP_SIZE - 5, dataServerY + 3);
-      // Small low cover pockets near perimeter of the 5-cell defense zone
-      addWallLine(dataServerX - 6, dataServerY - 6, dataServerX - 5, dataServerY - 6, 1, 1);
-      addWallLine(dataServerX + 5, dataServerY - 6, dataServerX + 6, dataServerY - 6, 1, 1);
-      addWallLine(dataServerX - 6, dataServerY + 6, dataServerX - 5, dataServerY + 6, 1, 1);
-      addWallLine(dataServerX + 5, dataServerY + 6, dataServerX + 6, dataServerY + 6, 1, 1);
+      // Small low cover pockets just outside the 8-cell defense zone
+      addWallLine(dataServerX - 9, dataServerY - 9, dataServerX - 8, dataServerY - 9, 1, 1);
+      addWallLine(dataServerX + 8, dataServerY - 9, dataServerX + 9, dataServerY - 9, 1, 1);
+      addWallLine(dataServerX - 9, dataServerY + 9, dataServerX - 8, dataServerY + 9, 1, 1);
+      addWallLine(dataServerX + 8, dataServerY + 9, dataServerX + 9, dataServerY + 9, 1, 1);
     } else if (phaseKind === 'assault_kill_wave' || phaseKind === 'assault_timed_wave') {
       // Wide central arena with 4-way breach avenues for reinforcements from top/bottom/left/right
       carveDisc(60, 60, 22);
@@ -952,7 +952,7 @@ export function generateAntNestWorld(
       dataServer = {
         x: layout.dataServerX + 0.5,
         y: layout.dataServerY + 0.5,
-        radius: 5.0,
+        radius: 8.0,
         progress: 0,
         targetTime: 90,
         mode: 'defend',
@@ -1232,7 +1232,7 @@ export function generateWorldFromCustomMap(
       ? {
           x: 60.5,
           y: 60.5,
-          radius: 5.0,
+          radius: 8.0,
           progress: 0,
           targetTime: 90,
           mode: 'defend',

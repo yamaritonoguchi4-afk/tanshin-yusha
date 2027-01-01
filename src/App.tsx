@@ -9,7 +9,7 @@ import { MenuModal, MenuTab } from './components/MenuModal';
 import { detectDevicePlatform, shouldShowTouchControls, TouchControls } from './components/TouchControls';
 import { WeaponEditor } from './components/WeaponEditor';
 import { WeaponIconSvg } from './components/WeaponIconSvg';
-import { BODY_CLASS_BASE, getWeaponById } from './game/catalog';
+import { BODY_CLASS_BASE, canClassEquipWeapon, getWeaponById } from './game/catalog';
 import {
   appendAuditLog,
   clearEncryptedSave,
@@ -174,6 +174,7 @@ export default function App() {
   const [previewPlayerMode, setPreviewPlayerMode] = useState(false);
   const isCreatorMode = isCreatorHost && !forcePlayQuery && !previewPlayerMode;
   const [workspaceTab, setWorkspaceTab] = useState<CreatorWorkspaceTab>('game');
+  const testRangeReturnTabRef = useRef<'creator_weapons' | 'player_hub'>('player_hub');
   const [minimapMode, setMinimapMode] = useState<'solid' | 'translucent' | 'hidden'>(() => {
     try {
       const saved = window.localStorage.getItem('sheetant_minimap_mode');
@@ -610,6 +611,17 @@ export default function App() {
       }
     );
     engine.setProfile(profileRef.current);
+    engine.setOnEnemyDefeated((key) => {
+      const cur = profileRef.current;
+      const existing = cur.defeatedEnemyKeys || [];
+      if (existing.includes(key)) return;
+      const next: PlayerProfile = {
+        ...cur,
+        defeatedEnemyKeys: [...existing, key],
+      };
+      profileRef.current = next;
+      setProfile(next);
+    });
     engine.setMinimapCanvas(minimapCanvasRef.current);
     engineRef.current = engine;
     engine.startLoop();
@@ -774,11 +786,15 @@ export default function App() {
   const handleEquipAndTestWeapon = (weaponId: string) => {
     const def = getWeaponById(weaponId);
     const cur = profileRef.current;
-    const nextClass = def.allowedClasses.includes(cur.bodyClass)
+    const nextClass = canClassEquipWeapon(def, cur.bodyClass)
       ? cur.bodyClass
+      : def.mpCost > 0
+      ? 'witch'
       : def.allowedClasses[0];
     const nextOwned = { ...cur.ownedWeapons, [weaponId]: Math.max(1, cur.ownedWeapons[weaponId] || 0) };
-    const rest = cur.equippedWeaponIds.filter((id) => id !== weaponId && getWeaponById(id).allowedClasses.includes(nextClass));
+    const rest = cur.equippedWeaponIds.filter(
+      (id) => id !== weaponId && canClassEquipWeapon(getWeaponById(id), nextClass)
+    );
     const nextEquipped = [weaponId, ...rest].slice(0, 3);
     const updated: PlayerProfile = {
       ...cur,
@@ -791,6 +807,20 @@ export default function App() {
     engineRef.current?.selectWeapon(weaponId);
     if (engineRef.current?.getPhase() === 'TITLE' || engineRef.current?.getPhase() === 'HUB') {
       engineRef.current?.startMission(cur.selectedStageId || 1);
+    }
+  };
+
+  const handleLaunchTestRange = (cfg: import('./game/types').TestRangeConfig) => {
+    testRangeReturnTabRef.current = cfg.sourceTab || 'player_hub';
+    setMissionResult(null);
+    setWorkspaceTab('game');
+    engineRef.current?.startTestRange(cfg);
+  };
+
+  const handleExitTestRange = () => {
+    engineRef.current?.exitTestRange();
+    if (testRangeReturnTabRef.current === 'creator_weapons' && isCreatorMode) {
+      setWorkspaceTab('weapons');
     }
   };
 
@@ -837,7 +867,10 @@ export default function App() {
       <div className="relative flex-1 min-h-0 overflow-hidden">
         {isCreatorMode && workspaceTab === 'weapons' && (
           <div className="absolute inset-0 z-40">
-            <WeaponEditor onEquipAndTest={handleEquipAndTestWeapon} />
+            <WeaponEditor
+              onEquipAndTest={handleEquipAndTestWeapon}
+              onLaunchTestRange={handleLaunchTestRange}
+            />
           </div>
         )}
         {isCreatorMode && workspaceTab === 'enemies' && (
@@ -1080,8 +1113,42 @@ export default function App() {
             />
           )}
 
+          {/* Live Test Range Control Bar (non-destructive multi-weapon sandbox) */}
+          {hud.phase === 'PLAYING' && hud.isTestRange && (
+            <div className="absolute top-2 left-1/2 z-20 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 rounded-lg border-2 border-blue-500 bg-white/95 px-3.5 py-1.5 shadow-md text-[11px]">
+              <span className="rounded bg-blue-600 px-2 py-0.5 font-bold text-white">
+                実戦テスト
+              </span>
+              <span className="font-semibold text-slate-800">
+                {hud.testRangeTargetLabel || 'サンドバッグ'}
+                {hud.testRangeTargetMove ? '（AI稼働）' : '（不動）'}
+              </span>
+              <span className="h-3.5 w-px bg-slate-300" aria-hidden="true" />
+              <span className="font-mono text-slate-800">
+                累計 <strong>{hud.testRangeTotalDmg ?? 0}</strong> dmg ·{' '}
+                <strong>{(hud.testRangeElapsedSec ?? 0).toFixed(1)}s</strong> ·{' '}
+                DPS <strong className="text-blue-700">{(hud.testRangeDps ?? 0).toFixed(1)}</strong>
+                {(hud.testRangeKills ?? 0) > 0 && ` · 撃破 ${hud.testRangeKills}`}
+              </span>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.resetTestRangeStats()}
+                className="rounded border border-slate-300 bg-slate-50 px-2.5 py-0.5 font-semibold text-slate-800 hover:bg-slate-100"
+              >
+                計測リセット
+              </button>
+              <button
+                type="button"
+                onClick={handleExitTestRange}
+                className="rounded bg-slate-900 px-2.5 py-0.5 font-semibold text-white hover:bg-slate-700"
+              >
+                テスト終了
+              </button>
+            </div>
+          )}
+
           {/* Mission Objective & Wave Bar (Ep 1-2 Intel / Ep 3 Defense / Ep 6-9 Assault) */}
-          {hud.phase === 'PLAYING' && (hud.objectiveLabel || hud.waveLabel) && (
+          {hud.phase === 'PLAYING' && !hud.isTestRange && (hud.objectiveLabel || hud.waveLabel) && (
             <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 rounded-lg border border-slate-300 bg-white/95 px-4 py-1.5 shadow-sm min-w-[210px]">
               <div className="flex w-full items-center justify-between gap-3 text-[11px] font-bold text-slate-900">
                 <span>{hud.objectiveLabel || hud.stagePhaseLabel}</span>
@@ -1631,6 +1698,7 @@ export default function App() {
             fsNote={fsNote}
             onToggleFullscreen={() => void handleToggleFullscreen()}
             menuOpen={menuOpen}
+            onLaunchTestRange={handleLaunchTestRange}
           />
         </div>
       )}

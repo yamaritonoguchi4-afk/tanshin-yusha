@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, Play, Save, Trash2 } from 'lucide-react';
+import { Copy, Play, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { deleteCustomMap, getCustomMap, saveCustomMap } from '../game/editorStore';
 import { generateAntNestWorld } from '../game/mapGen';
 import { getStageIntel } from '../game/regions';
@@ -47,6 +47,35 @@ const BRUSHES: Array<{ id: BrushId; label: string; color: string; short: string 
   { id: 'boss', label: 'ボス', color: '#dc2626', short: 'B' },
 ];
 
+const DEFENSE_WAVE_SUMMARY: Record<number, string> = {
+  0: '歩兵・近接のみ（3体/波）',
+  1: '歩兵・近接・ハンドガン（4体/波）',
+  2: '歩兵・銃・高速型（4体/波）',
+  3: '歩兵・銃・高速・盾（5体/波）',
+  4: '歩兵・剣・銃・高速・盾（5体/波）',
+  5: '銃・高速・盾・スナイパー（6体/波）',
+  6: '銃・高速・盾・スナイパー（6体/波）',
+  7: '高速・盾・スナイパー・不動（7体/波）',
+  8: '高速・盾・スナイパー・不動（8体/波）',
+  9: '盾・スナイパー・高速・不動 全種（9体/波）',
+};
+
+function buildAuthoritativeDefenseServer(): DataServerObjective {
+  return {
+    x: 60.5,
+    y: 60.5,
+    radius: 8.0,
+    progress: 0,
+    targetTime: 90,
+    mode: 'defend',
+    completed: false,
+    label: '防衛サーバー',
+    lockPercent: 0,
+    touchingEnemies: 0,
+    playerTooFar: false,
+  };
+}
+
 export function MapEditor({ onTestPlayStage }: MapEditorProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [stageId, setStageId] = useState(1);
@@ -62,9 +91,15 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
   const [isDrawing, setIsDrawing] = useState(false);
   const [previewNpcs, setPreviewNpcs] = useState<NpcUnit[]>([]);
   const [previewServer, setPreviewServer] = useState<DataServerObjective | null>(null);
+  const [isSavedCustom, setIsSavedCustom] = useState(false);
+  const [savedUpdatedAt, setSavedUpdatedAt] = useState<string | null>(null);
+  const [showJsonImport, setShowJsonImport] = useState(false);
+  const [jsonInput, setJsonInput] = useState('');
   const intel = getStageIntel(stageId);
+  const isDefenseStage = intel.phase === 'defense';
+  const defenseTier = Math.max(0, Math.min(9, Math.floor((stageId - 1) / 10)));
 
-  const loadFromAntNestPreset = useCallback((sid: number) => {
+  const loadFromAntNestPreset = useCallback((sid: number, customNotice?: string) => {
     const world = generateAntNestWorld(1, 20261227 + sid * 97, sid);
     const stageInfo = getStageIntel(sid);
     const wSet = new Set<number>();
@@ -96,20 +131,34 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
     setStartPos({ ...world.startPos });
     setPreviewNpcs(world.npcs);
     setPreviewServer(world.dataServer);
+    setIsSavedCustom(false);
+    setSavedUpdatedAt(null);
     setMapName(`${stageInfo.region.themeLabel} #${sid}（${stageInfo.phaseLabel}）`);
     setStatusMsg(
-      `Stage ${sid} コンセプト生成 (低壁:${wSet.size} / 高壁:${hwSet.size} / 敵:${eMap.size}${
-        world.npcs.length ? ` / NPC:${world.npcs.length}` : ''
-      }${world.dataServer ? ' / サーバーあり' : ''})`
+      customNotice ||
+        `Stage ${sid} 最新プリセット読込 (低壁:${wSet.size} / 高壁:${hwSet.size} / 敵:${eMap.size}${
+          world.npcs.length ? ` / NPC:${world.npcs.length}` : ''
+        }${
+          world.dataServer
+            ? world.dataServer.mode === 'defend'
+              ? ' / 防衛サーバー(90s・半径8マス・爆風判定あり)'
+              : ' / 収集サーバー'
+            : ''
+        })`
     );
   }, []);
 
-  // Load saved custom map or real concept-generated map for ALL 100 stages (#1..#100)
+  // Load saved custom map or real concept-generated map for ALL 100 stages (#1..#100),
+  // while always reflecting the latest authoritative server / defense rules.
   useEffect(() => {
     const saved = getCustomMap(stageId);
+    const stageInfo = getStageIntel(stageId);
     if (saved) {
+      const preset = generateAntNestWorld(1, 20261227 + stageId * 97, stageId);
       setMapName(saved.name);
-      setStartPos({ x: saved.startX, y: saved.startY });
+      setStartPos(
+        stageInfo.phase === 'defense' ? { x: 62, y: 60 } : { x: saved.startX, y: saved.startY }
+      );
       setWalls(new Set(saved.walls));
       setHighWalls(new Set(saved.highWalls || []));
       const eMap = new Map<number, CustomMapEntity>();
@@ -119,9 +168,17 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
         eMap.set(gy * MAP_SIZE + gx, ent);
       }
       setEntities(eMap);
-      setPreviewNpcs([]);
-      setPreviewServer(null);
-      setStatusMsg(`保存済みカスタムマップを読込 (Stage ${stageId})`);
+      setPreviewNpcs(preset.npcs);
+      setPreviewServer(
+        stageInfo.phase === 'defense' ? buildAuthoritativeDefenseServer() : preset.dataServer
+      );
+      setIsSavedCustom(true);
+      setSavedUpdatedAt(saved.updatedAt || null);
+      setStatusMsg(
+        stageInfo.phase === 'defense'
+          ? `保存済みカスタム読込 (Stage ${stageId}) — 防衛サーバー・開始位置・8マス範囲は最新ルール反映済み`
+          : `保存済みカスタムマップを読込 (Stage ${stageId})`
+      );
     } else {
       loadFromAntNestPreset(stageId);
     }
@@ -137,7 +194,8 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#ffffff';
+    // Bright daylight canvas for defense stages
+    ctx.fillStyle = isDefenseStage ? '#f8fafc' : '#ffffff';
     ctx.fillRect(0, 0, total, total);
 
     // Subtle spreadsheet grid lines
@@ -152,6 +210,39 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
       ctx.lineTo(total, p);
     }
     ctx.stroke();
+
+    // Server radius perimeter ring (drawn behind walls/entities for readability)
+    if (previewServer) {
+      const scx = previewServer.x * cellPx;
+      const scy = previewServer.y * cellPx;
+      const rPx = previewServer.radius * cellPx;
+      const isDefend = previewServer.mode === 'defend';
+      ctx.save();
+      ctx.fillStyle = isDefend ? 'rgba(245, 158, 11, 0.08)' : 'rgba(6, 182, 212, 0.08)';
+      ctx.beginPath();
+      ctx.arc(scx, scy, rPx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = isDefend ? '#d97706' : '#0891b2';
+      ctx.lineWidth = Math.max(1.5, cellPx * 0.2);
+      ctx.setLineDash([Math.max(4, cellPx * 0.7), Math.max(3, cellPx * 0.45)]);
+      ctx.beginPath();
+      ctx.arc(scx, scy, rPx, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (cellPx >= 5) {
+        ctx.fillStyle = isDefend ? '#b45309' : '#0e7490';
+        ctx.font = `bold ${Math.max(10, Math.min(13, cellPx + 3))}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          isDefend
+            ? `防衛範囲 半径${previewServer.radius}マス（90s / 爆風判定あり）`
+            : `収集範囲 半径${previewServer.radius}マス`,
+          scx,
+          scy - rPx - 6
+        );
+      }
+      ctx.restore();
+    }
 
     // Black Low Walls
     ctx.fillStyle = '#1e293b';
@@ -198,13 +289,23 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
 
     // Data Server / Data Center objective preview marker
     if (previewServer) {
-      const sx = Math.floor(previewServer.x) * cellPx;
-      const sy = Math.floor(previewServer.y) * cellPx;
-      ctx.fillStyle = previewServer.mode === 'defend' ? '#f59e0b' : '#06b6d4';
-      ctx.fillRect(sx - cellPx * 0.6, sy - cellPx * 0.6, cellPx * 2.2, cellPx * 2.2);
+      const scx = previewServer.x * cellPx;
+      const scy = previewServer.y * cellPx;
+      const box = Math.max(10, cellPx * 1.8);
+      const isDefend = previewServer.mode === 'defend';
+      ctx.fillStyle = isDefend ? '#f59e0b' : '#06b6d4';
+      ctx.fillRect(scx - box / 2, scy - box / 2, box, box);
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(sx - cellPx * 0.6, sy - cellPx * 0.6, cellPx * 2.2, cellPx * 2.2);
+      ctx.strokeRect(scx - box / 2, scy - box / 2, box, box);
+      if (cellPx >= 6) {
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `bold ${Math.max(8, Math.min(11, Math.floor(box * 0.42)))}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(isDefend ? 'SRV' : 'DB', scx, scy);
+        ctx.textBaseline = 'alphabetic';
+      }
     }
 
     // Resident NPC preview markers (amber for optional bonus dialogue units)
@@ -233,7 +334,15 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(startPos.x * cellPx, startPos.y * cellPx, cellPx, cellPx);
-  }, [walls, highWalls, entities, startPos, cellPx, previewNpcs, previewServer]);
+    if (cellPx >= 8) {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.max(8, cellPx - 2)}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('S', startPos.x * cellPx + cellPx / 2, startPos.y * cellPx + cellPx / 2 + 0.5);
+      ctx.textBaseline = 'alphabetic';
+    }
+  }, [walls, highWalls, entities, startPos, cellPx, previewNpcs, previewServer, isDefenseStage]);
 
   const applyBrushAt = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -244,6 +353,10 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
     if (cx < 0 || cy < 0 || cx >= MAP_SIZE || cy >= MAP_SIZE) return;
 
     if (brush === 'start') {
+      if (isDefenseStage) {
+        setStatusMsg('防衛戦の開始位置はサーバー隣接 (62, 60) で固定されています');
+        return;
+      }
       setStartPos({ x: cx, y: cy });
       setWalls((prev) => {
         const next = new Set(prev);
@@ -260,33 +373,36 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
 
     const half = Math.floor(brushSize / 2);
     if (brush === 'wall' || brush === 'wall_high' || brush === 'erase') {
-      const updateWallSets = () => {
-        const lowNext = new Set(walls);
-        const highNext = new Set(highWalls);
-        for (let dy = -half; dy <= half; dy++) {
-          for (let dx = -half; dx <= half; dx++) {
-            const gx = cx + dx;
-            const gy = cy + dy;
-            if (gx < 0 || gy < 0 || gx >= MAP_SIZE || gy >= MAP_SIZE) continue;
-            const k = gy * MAP_SIZE + gx;
-            if (brush === 'wall') {
-              if (gx === startPos.x && gy === startPos.y) continue;
-              lowNext.add(k);
-              highNext.delete(k);
-            } else if (brush === 'wall_high') {
-              if (gx === startPos.x && gy === startPos.y) continue;
-              highNext.add(k);
-              lowNext.delete(k);
-            } else {
-              lowNext.delete(k);
-              highNext.delete(k);
+      const lowNext = new Set(walls);
+      const highNext = new Set(highWalls);
+      for (let dy = -half; dy <= half; dy++) {
+        for (let dx = -half; dx <= half; dx++) {
+          const gx = cx + dx;
+          const gy = cy + dy;
+          if (gx < 0 || gy < 0 || gx >= MAP_SIZE || gy >= MAP_SIZE) continue;
+          const k = gy * MAP_SIZE + gx;
+          if (brush === 'wall') {
+            if (gx === startPos.x && gy === startPos.y) continue;
+            if (isDefenseStage && previewServer && Math.hypot(gx + 0.5 - previewServer.x, gy + 0.5 - previewServer.y) < 1.2) {
+              continue;
             }
+            lowNext.add(k);
+            highNext.delete(k);
+          } else if (brush === 'wall_high') {
+            if (gx === startPos.x && gy === startPos.y) continue;
+            if (isDefenseStage && previewServer && Math.hypot(gx + 0.5 - previewServer.x, gy + 0.5 - previewServer.y) < 1.2) {
+              continue;
+            }
+            highNext.add(k);
+            lowNext.delete(k);
+          } else {
+            lowNext.delete(k);
+            highNext.delete(k);
           }
         }
-        setWalls(lowNext);
-        setHighWalls(highNext);
-      };
-      updateWallSets();
+      }
+      setWalls(lowNext);
+      setHighWalls(highNext);
       if (brush === 'erase') {
         setEntities((prev) => {
           const next = new Map(prev);
@@ -337,8 +453,8 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
   const buildData = (): CustomMapData => ({
     stageId,
     name: mapName.trim() || `ステージ ${stageId}`,
-    startX: startPos.x,
-    startY: startPos.y,
+    startX: isDefenseStage ? 62 : startPos.x,
+    startY: isDefenseStage ? 60 : startPos.y,
     walls: Array.from(walls),
     highWalls: Array.from(highWalls),
     entities: Array.from(entities.values()),
@@ -346,21 +462,118 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
   });
 
   const handleSave = () => {
-    saveCustomMap(buildData());
+    const data = buildData();
+    saveCustomMap(data);
+    setIsSavedCustom(true);
+    setSavedUpdatedAt(data.updatedAt);
     setStatusMsg(`Stage ${stageId} を保存しました（黒壁:${walls.size} / 青壁:${highWalls.size} / 敵:${entities.size}）`);
   };
 
   const handleTestPlay = () => {
-    saveCustomMap(buildData());
+    const data = buildData();
+    saveCustomMap(data);
+    setIsSavedCustom(true);
+    setSavedUpdatedAt(data.updatedAt);
     onTestPlayStage(stageId);
   };
 
   const handleCopyJson = async () => {
+    const base = buildData();
+    const exportObj = {
+      ...base,
+      phase: intel.phase,
+      phaseLabel: intel.phaseLabel,
+      server: previewServer
+        ? {
+            mode: previewServer.mode,
+            x: previewServer.x,
+            y: previewServer.y,
+            radius: previewServer.radius,
+            targetTime: previewServer.targetTime,
+            explosiveHit: previewServer.mode === 'defend',
+          }
+        : null,
+    };
+    const jsonText = JSON.stringify(exportObj);
     try {
-      await navigator.clipboard.writeText(JSON.stringify(buildData()));
-      setStatusMsg('マップJSONをコピーしました');
+      await navigator.clipboard.writeText(jsonText);
+      setStatusMsg('マップJSONをコピーしました（サーバー情報付き）');
     } catch {
-      setStatusMsg('コピー失敗');
+      setJsonInput(jsonText);
+      setShowJsonImport(true);
+      setStatusMsg('クリップボードに書けなかったため下に表示しました');
+    }
+  };
+
+  const handleApplyJson = () => {
+    try {
+      const parsed = JSON.parse(jsonInput.trim()) as Partial<CustomMapData>;
+      if (
+        !Array.isArray(parsed.walls) ||
+        !Array.isArray(parsed.entities) ||
+        typeof parsed.startX !== 'number' ||
+        typeof parsed.startY !== 'number'
+      ) {
+        setStatusMsg('JSON形式が不正です（startX/startY/walls/entities が必要）');
+        return;
+      }
+      const nextStageId =
+        typeof parsed.stageId === 'number' && parsed.stageId >= 1 && parsed.stageId <= 100
+          ? Math.floor(parsed.stageId)
+          : stageId;
+      const stageInfo = getStageIntel(nextStageId);
+      const cleanHighWalls = Array.isArray(parsed.highWalls)
+        ? parsed.highWalls.filter((n): n is number => typeof n === 'number' && Number.isInteger(n))
+        : [];
+      const cleanData: CustomMapData = {
+        stageId: nextStageId,
+        name:
+          typeof parsed.name === 'string' && parsed.name.trim()
+            ? parsed.name.trim()
+            : `ステージ ${nextStageId}`,
+        startX: stageInfo.phase === 'defense' ? 62 : Math.floor(parsed.startX),
+        startY: stageInfo.phase === 'defense' ? 60 : Math.floor(parsed.startY),
+        walls: parsed.walls.filter((n): n is number => typeof n === 'number' && Number.isInteger(n)),
+        highWalls: cleanHighWalls,
+        entities: parsed.entities.filter(
+          (ent): ent is CustomMapEntity =>
+            Boolean(ent) &&
+            typeof ent.x === 'number' &&
+            typeof ent.y === 'number' &&
+            typeof ent.role === 'string' &&
+            typeof ent.homeLayer === 'string'
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+      saveCustomMap(cleanData);
+      if (nextStageId !== stageId) {
+        setStageId(nextStageId);
+      } else {
+        const preset = generateAntNestWorld(1, 20261227 + nextStageId * 97, nextStageId);
+        setMapName(cleanData.name);
+        setStartPos({ x: cleanData.startX, y: cleanData.startY });
+        setWalls(new Set(cleanData.walls));
+        setHighWalls(new Set(cleanHighWalls));
+        const eMap = new Map<number, CustomMapEntity>();
+        for (const ent of cleanData.entities) {
+          const gx = Math.floor(ent.x);
+          const gy = Math.floor(ent.y);
+          eMap.set(gy * MAP_SIZE + gx, ent);
+        }
+        setEntities(eMap);
+        setPreviewNpcs(preset.npcs);
+        setPreviewServer(
+          stageInfo.phase === 'defense' ? buildAuthoritativeDefenseServer() : preset.dataServer
+        );
+        setIsSavedCustom(true);
+        setSavedUpdatedAt(cleanData.updatedAt);
+      }
+      setShowJsonImport(false);
+      setStatusMsg(
+        `JSONを読み込み保存しました (Stage ${nextStageId} / 黒壁:${cleanData.walls.length} / 青壁:${cleanHighWalls.length} / 敵:${cleanData.entities.length})`
+      );
+    } catch {
+      setStatusMsg('JSONの解析に失敗しました。構文をご確認ください。');
     }
   };
 
@@ -396,14 +609,16 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
           <button
             type="button"
             onClick={() => loadFromAntNestPreset(stageId)}
-            className="rounded border border-slate-300 bg-slate-100 px-2 py-1 font-medium hover:bg-slate-200"
+            className="flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100"
           >
-            コンセプト再生成
+            <RefreshCw className="h-3.5 w-3.5" />
+            最新マップ読込
           </button>
           <button
             type="button"
             onClick={() => {
               setWalls(new Set());
+              setHighWalls(new Set());
               setEntities(new Map());
               setStatusMsg('マップを空にしました');
             }}
@@ -415,7 +630,7 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
             type="button"
             onClick={() => {
               deleteCustomMap(stageId);
-              setStatusMsg(`Stage ${stageId} のカスタム保存を削除しました`);
+              loadFromAntNestPreset(stageId, `Stage ${stageId} のカスタム保存を削除し、最新マップへ戻しました`);
             }}
             className="flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-red-700 hover:bg-red-100"
           >
@@ -424,7 +639,7 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {statusMsg && <span className="font-mono text-[11px] text-emerald-700">{statusMsg}</span>}
           <button
             type="button"
@@ -432,7 +647,15 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
             className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-medium hover:bg-slate-50"
           >
             <Copy className="h-3.5 w-3.5" />
-            JSON
+            JSONコピー
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowJsonImport((v) => !v)}
+            className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-medium hover:bg-slate-50"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            JSON読込
           </button>
           <button
             type="button"
@@ -453,10 +676,44 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
         </div>
       </div>
 
+      {/* Inline JSON paste/import bar */}
+      {showJsonImport && (
+        <div className="border-b border-slate-300 bg-slate-100 px-4 py-2 text-xs">
+          <div className="mb-1 flex items-center justify-between">
+            <span className="font-semibold text-slate-700">
+              マップJSONを貼り付けて読み込み・保存できます（stageIdが含まれる場合はそのステージへ反映）
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowJsonImport(false)}
+              className="text-slate-500 hover:text-slate-800"
+            >
+              閉じる
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <textarea
+              value={jsonInput}
+              onChange={(e) => setJsonInput(e.target.value)}
+              rows={3}
+              placeholder='{"stageId":3,"name":"...","startX":62,"startY":60,"walls":[...],"highWalls":[...],"entities":[...]}'
+              className="flex-1 rounded border border-slate-300 bg-white p-2 font-mono text-[11px]"
+            />
+            <button
+              type="button"
+              onClick={handleApplyJson}
+              className="shrink-0 self-end rounded bg-slate-800 px-3 py-2 font-semibold text-white hover:bg-slate-900"
+            >
+              読込して保存
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main editor area */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Palette */}
-        <div className="w-52 shrink-0 overflow-y-auto border-r border-slate-300 bg-white p-3 text-xs space-y-4">
+        <div className="w-56 shrink-0 overflow-y-auto border-r border-slate-300 bg-white p-3 text-xs space-y-4">
           <div>
             <div className="mb-1.5 font-bold text-slate-700">配置パレット</div>
             <div className="grid grid-cols-1 gap-1">
@@ -523,13 +780,42 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
             </div>
           </div>
 
-          <div className="rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-600 space-y-1">
+          <div className="rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-700 space-y-1">
+            <div className="font-bold text-slate-900">
+              {isSavedCustom ? '状態: 保存済みカスタム' : '状態: 最新プリセット'}
+            </div>
+            {savedUpdatedAt && (
+              <div className="text-[10px] text-slate-500">
+                更新: {new Date(savedUpdatedAt).toLocaleString('ja-JP')}
+              </div>
+            )}
             <div>サイズ: 120×120</div>
             <div>形式: {intel.phaseLabel}</div>
             <div>低壁: {walls.size} / 高壁: {highWalls.size}</div>
-            <div>移動敵: {entities.size}</div>
-            <div>NPC: {previewNpcs.length} / サーバー: {previewServer ? (previewServer.mode === 'defend' ? '防衛' : '収集') : 'なし'}</div>
+            <div>固定敵: {entities.size} / NPC: {previewNpcs.length}</div>
             <div>START: ({startPos.x}, {startPos.y})</div>
+            {previewServer ? (
+              <div className="mt-1 border-t border-slate-200 pt-1 text-[10px] space-y-0.5">
+                <div className="font-bold text-amber-800">
+                  サーバー: {previewServer.mode === 'defend' ? '防衛 (SRV)' : '収集 (DB)'}
+                </div>
+                <div>座標: ({previewServer.x}, {previewServer.y})</div>
+                <div>範囲: 半径{previewServer.radius}マス</div>
+                {previewServer.mode === 'defend' ? (
+                  <>
+                    <div>勝利: 90秒耐久 / ロック100%未満</div>
+                    <div>離脱: +10%/秒・接触: +1%/0.1s</div>
+                    <div>波状: 5秒毎出現</div>
+                    <div className="font-semibold text-red-700">爆発当たり判定: あり</div>
+                    <div className="text-slate-600">編成: {DEFENSE_WAVE_SUMMARY[defenseTier]}</div>
+                  </>
+                ) : (
+                  <div>収集時間: {previewServer.targetTime}秒</div>
+                )}
+              </div>
+            ) : (
+              <div>サーバー: なし</div>
+            )}
           </div>
         </div>
 

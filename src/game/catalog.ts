@@ -195,12 +195,43 @@ export const STAGE_CATALOG: StageDef[] = Array.from({ length: 100 }, (_, i) => {
   };
 });
 
+const ARCHETYPE_ALLOWED_CLASSES: Partial<Record<string, BodyClass[]>> = {
+  mine: ['thief'],
+  wire: ['thief'],
+  shield: ['tank'],
+  shuriken: ['knight', 'thief'],
+};
+
+function normalizeWeaponClassRestriction(w: WeaponDef): WeaponDef {
+  if (w.mpCost > 0) {
+    return w.allowedClasses.length === 1 && w.allowedClasses[0] === 'witch'
+      ? w
+      : { ...w, allowedClasses: ['witch'] };
+  }
+  const forced = ARCHETYPE_ALLOWED_CLASSES[w.archetype];
+  if (forced) {
+    const same =
+      w.allowedClasses.length === forced.length &&
+      forced.every((c) => w.allowedClasses.includes(c));
+    return same ? w : { ...w, allowedClasses: [...forced] };
+  }
+  return w;
+}
+
+/** Returns true if the given body class is allowed to equip the weapon (MP: Witch-only; mine/wire: Thief-only; shield: Tank-only; shuriken: Knight/Thief). */
+export function canClassEquipWeapon(weapon: WeaponDef, bodyClass: BodyClass): boolean {
+  if (weapon.mpCost > 0 && bodyClass !== 'witch') return false;
+  const forced = ARCHETYPE_ALLOWED_CLASSES[weapon.archetype];
+  if (forced && !forced.includes(bodyClass)) return false;
+  return weapon.allowedClasses.includes(bodyClass);
+}
+
 /** Returns base weapon definition with creator editor overrides applied live. */
 export function getWeaponById(id: string): WeaponDef {
   const base = WEAPON_CATALOG.find((w) => w.id === id) || WEAPON_CATALOG[0];
   const ov = getWeaponOverrides()[base.id];
-  if (!ov) return base;
-  return { ...base, ...(ov as Partial<WeaponDef>) };
+  const merged = ov ? { ...base, ...(ov as Partial<WeaponDef>) } : base;
+  return normalizeWeaponClassRestriction(merged);
 }
 
 /** Returns base armor definition with creator editor overrides applied live. */
@@ -214,7 +245,9 @@ export function getArmorById(id: string): ArmorDef {
 export function getAllEffectiveWeapons(): WeaponDef[] {
   const overrides = getWeaponOverrides();
   return WEAPON_CATALOG.map((w) =>
-    overrides[w.id] ? { ...w, ...(overrides[w.id] as Partial<WeaponDef>) } : w
+    normalizeWeaponClassRestriction(
+      overrides[w.id] ? { ...w, ...(overrides[w.id] as Partial<WeaponDef>) } : w
+    )
   );
 }
 

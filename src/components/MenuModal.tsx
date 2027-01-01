@@ -19,6 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { canClassEquipWeapon, getWeaponById } from '../game/catalog';
 import type { DriveUserSummary } from '../game/googleDrive';
 import {
   DIFFICULTY_PRESETS,
@@ -623,8 +624,10 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-200">
                       {WEAPON_CATALOG.filter((w) => {
-                        const unlocked = w.unlockedByDefault || config.allWeaponsUnlocked;
-                        return unlocked || hud.activeWeaponId === w.id;
+                        const eff = getWeaponById(w.id);
+                        if (!canClassEquipWeapon(eff, hud.bodyClass)) return false;
+                        const unlocked = eff.unlockedByDefault || config.allWeaponsUnlocked;
+                        return unlocked || hud.activeWeaponId === eff.id;
                       })
                         .filter(
                           (w) =>
@@ -633,7 +636,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                             (w.variantIndex === 0 && w.tierIndex === 0)
                         )
                         .map((w) => {
-                          const unlocked = w.unlockedByDefault || config.allWeaponsUnlocked;
+                          const eff = getWeaponById(w.id);
+                          const unlocked = eff.unlockedByDefault || config.allWeaponsUnlocked;
                           const equipped = hud.activeWeaponId === w.id;
                           return (
                           <tr key={w.id} className={equipped ? 'bg-blue-50/60' : 'bg-white'}>
