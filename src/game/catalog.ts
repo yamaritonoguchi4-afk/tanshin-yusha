@@ -198,6 +198,7 @@ export const STAGE_CATALOG: StageDef[] = Array.from({ length: 100 }, (_, i) => {
 const ARCHETYPE_ALLOWED_CLASSES: Partial<Record<string, BodyClass[]>> = {
   mine: ['thief'],
   wire: ['thief'],
+  wire_orange: ['thief'],
   shield: ['tank'],
   shuriken: ['knight', 'thief'],
 };
@@ -286,71 +287,106 @@ export interface DroppedEquipment {
   rarity: number;
 }
 
+export interface HigherTierDropOdds {
+  plusOneChance: number;
+  plusTwoChance: number;
+}
+
 /**
- * Rolls a random equipment drop based on enemy multiplier (100-tier drop difficulty table)
- * and tier rarity attenuation:
- * - normal: 80% attenuation
- * - mid_boss: 30% attenuation
- * - boss: 0% attenuation
+ * Returns rare over-tier drop chances for stages 60..100.
+ * - Stages 1..59: 0% over-tier (drops stay within current difficulty cap)
+ * - Stages 60..100: +1 tier chance scales smoothly (Normal 0.8%->5%, MidBoss 3%->15%, Boss 6%->25%)
+ * - Stages 80..100: +2 tier ultra-rare chance scales smoothly (Normal 0%->0.5%, MidBoss 0%->2.5%, Boss 0%->5%)
+ */
+export function getHigherTierDropChances(stageId: number, tier: EnemyTier): HigherTierDropOdds {
+  if (stageId < 60) {
+    return { plusOneChance: 0, plusTwoChance: 0 };
+  }
+  const p1 = Math.min(1, (stageId - 59) / 41);
+  const plusOneBase = tier === 'boss' ? 0.06 : tier === 'mid_boss' ? 0.03 : 0.008;
+  const plusOneMax = tier === 'boss' ? 0.25 : tier === 'mid_boss' ? 0.15 : 0.05;
+  const plusOneChance = Number((plusOneBase + (plusOneMax - plusOneBase) * p1).toFixed(4));
+
+  let plusTwoChance = 0;
+  if (stageId >= 80) {
+    const p2 = Math.min(1, (stageId - 79) / 21);
+    const plusTwoMax = tier === 'boss' ? 0.05 : tier === 'mid_boss' ? 0.025 : 0.005;
+    plusTwoChance = Number((plusTwoMax * p2).toFixed(4));
+  }
+  return { plusOneChance, plusTwoChance };
+}
+
+function pickByTargetRarity<T extends { rarity: number }>(items: T[], targetRarity: number): T {
+  const exact = items.filter((it) => it.rarity === targetRarity);
+  if (exact.length > 0) return exact[Math.floor(Math.random() * exact.length)];
+  for (let r = targetRarity - 1; r >= 1; r--) {
+    const lower = items.filter((it) => it.rarity === r);
+    if (lower.length > 0) return lower[Math.floor(Math.random() * lower.length)];
+  }
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+/**
+ * Rolls a random equipment drop based on:
+ * - selected difficulty multiplier (base rarity cap ★1..★6)
+ * - enemy tier ('normal' | 'mid_boss' | 'boss')
+ * - stageId (Stage 60+ unlocks rare +1 tier drops; Stage 80+ unlocks ultra-rare +2 tier drops)
+ * - bodyClass (weapons ONLY drop from weapons equippable by the currently equipped body class)
  * Note: Special gear is currently on hold, so drops are Weapon (70%) / Armor (30%).
  */
 export function rollEquipmentDrop(
   tier: EnemyTier,
   effectiveMultiplier: number,
   rarityBoost = 0,
-  forceWeapon = false
+  forceWeapon = false,
+  stageId = 1,
+  bodyClass?: BodyClass
 ): DroppedEquipment {
-  const attenuation = TIER_RARITY_ATTENUATION[tier];
-  const keepFactor = 1 - attenuation; // 0.2, 0.7, 1.0
   const dropLv = getDropDifficultyByMultiplier(effectiveMultiplier);
-  const maxRarity = Math.min(
-    6,
-    Math.max(
-      1,
-      Math.round(
-        dropLv.rarityCap * (0.35 + 0.65 * keepFactor) +
-          rarityBoost +
-          (Math.random() < keepFactor * 0.45 ? 1 : 0)
-      )
-    )
-  );
-  const minRarity = rarityBoost >= 2 ? Math.min(maxRarity, Math.max(1, rarityBoost)) : 1;
+  const baseCap = Math.min(6, Math.max(1, dropLv.rarityCap + Math.max(0, rarityBoost)));
+  const { plusOneChance, plusTwoChance } = getHigherTierDropChances(stageId, tier);
+
+  const overRoll = Math.random();
+  let targetRarity: number;
+  if (overRoll < plusTwoChance) {
+    targetRarity = Math.min(6, baseCap + 2);
+  } else if (overRoll < plusTwoChance + plusOneChance) {
+    targetRarity = Math.min(6, baseCap + 1);
+  } else {
+    const r = Math.random();
+    if (tier === 'boss') {
+      targetRarity = r < 0.75 ? baseCap : Math.max(1, baseCap - 1);
+    } else if (tier === 'mid_boss') {
+      targetRarity =
+        r < 0.45
+          ? baseCap
+          : r < 0.8
+          ? Math.max(1, baseCap - 1)
+          : 1 + Math.floor(Math.random() * baseCap);
+    } else {
+      const normalTop = Math.max(1, baseCap - 1);
+      targetRarity =
+        r < 0.15
+          ? baseCap
+          : r < 0.45
+          ? normalTop
+          : 1 + Math.floor(Math.random() * normalTop);
+    }
+  }
 
   const isWeapon = forceWeapon || Math.random() < 0.7;
   if (isWeapon) {
     const all = getAllEffectiveWeapons();
-    const effectiveMultFloor = Math.max(effectiveMultiplier, rarityBoost > 0 ? 1 + rarityBoost * 8 : 1);
-    const pool = all.filter(
-      (w) =>
-        w.dropMinMultiplier <= Math.max(1, effectiveMultFloor) &&
-        w.rarity <= maxRarity &&
-        w.rarity >= minRarity
-    );
-    const fallbackPool = all.filter((w) => w.rarity <= maxRarity && w.rarity >= 1);
-    const pick =
-      pool.length > 0
-        ? pool
-        : fallbackPool.length > 0
-        ? fallbackPool
-        : all.filter((w) => w.rarity === 1);
-    const chosen = pick[Math.floor(Math.random() * pick.length)];
+    const classFiltered = bodyClass
+      ? all.filter((w) => canClassEquipWeapon(w, bodyClass))
+      : all;
+    const pool = classFiltered.length > 0 ? classFiltered : all;
+    const chosen = pickByTargetRarity(pool, targetRarity);
     return { kind: 'weapon', itemId: chosen.id, name: chosen.name, rarity: chosen.rarity };
   }
+
   const allArmors = getAllEffectiveArmors();
-  const effectiveMultFloor = Math.max(effectiveMultiplier, rarityBoost > 0 ? 1 + rarityBoost * 8 : 1);
-  const pool = allArmors.filter(
-    (a) =>
-      a.dropMinMultiplier <= Math.max(1, effectiveMultFloor) &&
-      a.rarity <= maxRarity &&
-      a.rarity >= minRarity
-  );
-  const fallbackPool = allArmors.filter((a) => a.rarity <= maxRarity && a.rarity >= 1);
-  const pick =
-    pool.length > 0
-      ? pool
-      : fallbackPool.length > 0
-      ? fallbackPool
-      : allArmors.filter((a) => a.rarity === 1);
-  const chosen = pick[Math.floor(Math.random() * pick.length)];
+  const chosen = pickByTargetRarity(allArmors, targetRarity);
   return { kind: 'armor', itemId: chosen.id, name: chosen.name, rarity: chosen.rarity };
 }
+

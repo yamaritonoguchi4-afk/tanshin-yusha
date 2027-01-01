@@ -13,6 +13,7 @@ import {
 } from './catalog';
 import { getCustomMap } from './editorStore';
 import { createEnemyParts, generateAntNestWorld, generateWorldFromCustomMap, getEffectiveRoleStats } from './mapGen';
+import { inferNpcPersona } from './npcLore/persona';
 import {
   areOperatorsUnlocked,
   createOperatorCallout,
@@ -149,11 +150,18 @@ interface WireTrap {
   hitEnemyIds: Set<number>;
   playerInside: boolean;
   knockback: number;
+  selfDamage: boolean;
+  colorScheme: 'gray' | 'orange';
 }
+
+const isWireArchetype = (archetype: string): boolean =>
+  archetype === 'wire' || archetype === 'wire_orange';
 
 const WIRE_TRAP_DURATION_SEC = 20.0;
 const WIRE_POINT_SPACING = 0.36;
 const WIRE_HIT_RADIUS = 0.24;
+const KNIFE_DASH_DIST = 2.0;
+const KNIFE_DASH_DURATION = 0.11;
 
 function distPointToSegment(
   px: number,
@@ -316,11 +324,13 @@ export class GameEngine {
     text: string;
     bonusPoints?: number;
     justCollected?: boolean;
+    isDeath?: boolean;
   } | null = null;
   private activeNpcLineTimer = 0;
   private dialogueBonusEarned = 0;
   private dialoguesCollected = 0;
   private dialogueTotal = 0;
+  private npcKills = 0;
   private missionElapsedSec = 0;
   private shotsFired = 0;
   private damageTaken = 0;
@@ -342,6 +352,16 @@ export class GameEngine {
   private activeWireSlotIndex = -1;
   private nextWireTrapId = 1;
   private wireLastStaminaDrained = false;
+
+  // Knife 2-tile invincible dash state (no knockback; vulnerable immediately after dash ends)
+  private knifeDashTimer = 0;
+  private knifeDashDirX = 0;
+  private knifeDashDirY = 0;
+  private knifeDashSpeed = KNIFE_DASH_DIST / KNIFE_DASH_DURATION;
+  private knifeDashHitIds = new Set<number>();
+  private knifeDashDamage = 0;
+  private knifeDashElement: HitElement = 'black';
+  private knifeDashRange = 1.65;
 
   // Verification stats
   private verification: VerificationStats = this.createEmptyVerification();
@@ -739,6 +759,8 @@ export class GameEngine {
     this.wireTraps = [];
     this.activeWireTrap = null;
     this.activeWireSlotIndex = -1;
+    this.knifeDashTimer = 0;
+    this.knifeDashHitIds.clear();
     this.isCharging = false;
     this.chargeElapsed = 0;
     this.initLoadoutRuntime();
@@ -801,6 +823,8 @@ export class GameEngine {
     this.wireTraps = [];
     this.activeWireTrap = null;
     this.activeWireSlotIndex = -1;
+    this.knifeDashTimer = 0;
+    this.knifeDashHitIds.clear();
     this.tunnelCells.clear();
     this.holeCells.clear();
     this.deadWallKeys.clear();
@@ -1085,6 +1109,8 @@ export class GameEngine {
     this.wireTraps = [];
     this.activeWireTrap = null;
     this.activeWireSlotIndex = -1;
+    this.knifeDashTimer = 0;
+    this.knifeDashHitIds.clear();
     this.tunnelCells.clear();
     this.holeCells.clear();
     this.missionLoot = [];
@@ -1102,10 +1128,13 @@ export class GameEngine {
       walkPhase: n.walkPhase ?? Math.random() * Math.PI * 2,
       spoken: false,
       collected: false,
+      alive: n.alive !== false,
+      deathFlash: 0,
     }));
     this.dialogueBonusEarned = 0;
     this.dialoguesCollected = 0;
     this.dialogueTotal = this.npcs.filter((n) => Boolean(n.bonusPoints)).length;
+    this.npcKills = 0;
     this.dataServer = world.dataServer ? { ...world.dataServer } : null;
     this.waveConfig = { ...world.waveConfig };
     this.currentWave = 1;
@@ -1363,6 +1392,12 @@ export class GameEngine {
         if (!e.alive) continue;
         if (Math.hypot(e.x - this.player.x, e.y - this.player.y) <= radius + e.radius) {
           this.applyPlayerHitToEnemy(e, sp.power, el, this.player.x, this.player.y, e.x, e.y);
+        }
+      }
+      for (const npc of this.npcs) {
+        if (npc.alive === false) continue;
+        if (Math.hypot(npc.x - this.player.x, npc.y - this.player.y) <= radius + 0.42) {
+          this.killNpc(npc);
         }
       }
       this.slashes.push({ x: this.player.x, y: this.player.y, angle: 0, range: radius, element: el, layer: this.player.layer, life: 0.25, maxLife: 0.25 });
@@ -1631,7 +1666,7 @@ export class GameEngine {
 
   public spawnTestEquipmentAndAmmoDrops(): void {
     const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-    const eq = rollEquipmentDrop('boss', mult);
+    const eq = rollEquipmentDrop('boss', mult, 0, false, this.currentStageId, this.profile.bodyClass);
     this.drops.push({
       id: this.nextEntityId++,
       type: 'equipment',
@@ -2145,7 +2180,61 @@ export class GameEngine {
     if (this.keys.has(kb.moveLeft) || this.keys.has('ArrowLeft')) dx -= 1;
     if (this.keys.has(kb.moveRight) || this.keys.has('ArrowRight')) dx += 1;
 
-    if (dx !== 0 || dy !== 0) {
+    if (this.knifeDashTimer > 0) {
+      const dashStepDt = Math.min(dt, this.knifeDashTimer);
+      const totalStep = this.knifeDashSpeed * dashStepDt;
+      const subSteps = Math.max(1, Math.ceil(totalStep / 0.18));
+      const subDist = totalStep / subSteps;
+      for (let s = 0; s < subSteps; s++) {
+        const nx = this.player.x + this.knifeDashDirX * subDist;
+        const ny = this.player.y + this.knifeDashDirY * subDist;
+        let moved = false;
+        if (this.canPlayerStand(nx, this.player.y)) {
+          this.player.x = nx;
+          moved = true;
+        }
+        if (this.canPlayerStand(this.player.x, ny)) {
+          this.player.y = ny;
+          moved = true;
+        }
+        // Hit enemies crossed during the dash (NO knockback, once per enemy per dash)
+        const near = this.spatialHash.queryRadius(
+          this.player.x,
+          this.player.y,
+          Math.max(1.2, this.knifeDashRange * 0.75) + 0.8,
+          this.queryBuf
+        );
+        for (let i = 0; i < near.length; i++) {
+          const e = near[i];
+          if (!e.alive || this.knifeDashHitIds.has(e.id)) continue;
+          const dist = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          if (dist <= e.radius + this.player.radius + 0.55) {
+            this.knifeDashHitIds.add(e.id);
+            this.applyPlayerHitToEnemy(
+              e,
+              this.knifeDashDamage,
+              this.knifeDashElement,
+              this.player.x,
+              this.player.y,
+              e.x,
+              e.y,
+              0
+            );
+          }
+        }
+        // Knife dash kills crossed NPCs in 1 hit
+        for (let ni = 0; ni < this.npcs.length; ni++) {
+          const npc = this.npcs[ni];
+          if (npc.alive === false) continue;
+          if (Math.hypot(npc.x - this.player.x, npc.y - this.player.y) <= this.player.radius + 0.48) {
+            this.killNpc(npc);
+          }
+        }
+        if (!moved) break;
+      }
+      this.spawnParticles(this.player.x, this.player.y, '#e2e8f0', 2);
+      this.knifeDashTimer = Math.max(0, this.knifeDashTimer - dt);
+    } else if (dx !== 0 || dy !== 0) {
       const len = Math.hypot(dx, dy);
       if (len > 1) {
         dx /= len;
@@ -2206,7 +2295,7 @@ export class GameEngine {
     const attackHeld = this.mouseDownLeft || this.keys.has(kb.attack) || this.virtualInput.attackHeld;
     const activeSlot = this.weaponSlots[this.activeSlotIndex];
     const activeWeapon = activeSlot ? getWeaponById(activeSlot.weaponId) : null;
-    const isWireEquipped = Boolean(activeWeapon && activeWeapon.archetype === 'wire');
+    const isWireEquipped = Boolean(activeWeapon && isWireArchetype(activeWeapon.archetype));
 
     if (isWireEquipped && activeWeapon && activeSlot) {
       this.isCharging = false;
@@ -2263,8 +2352,8 @@ export class GameEngine {
   }
 
   private getWireStaminaPerSec(weapon: WeaponDef): number {
-    const wireWeapons = getAllEffectiveWeapons().filter((w) => w.archetype === 'wire');
-    let avgNormDmg = 46;
+    const wireWeapons = getAllEffectiveWeapons().filter((w) => w.archetype === weapon.archetype);
+    let avgNormDmg = weapon.archetype === 'wire' ? 92 : 46;
     if (wireWeapons.length > 0) {
       let sum = 0;
       for (const w of wireWeapons) {
@@ -2321,6 +2410,7 @@ export class GameEngine {
             (1 + researchPct / 100)
         )
       );
+      const isSafeOrange = weapon.archetype === 'wire_orange';
       const trap: WireTrap = {
         id: this.nextWireTrapId++,
         damage: finalDamage,
@@ -2331,12 +2421,18 @@ export class GameEngine {
         hitEnemyIds: new Set(),
         playerInside: true, // Never self-hits while laying!
         knockback: weapon.knockback,
+        selfDamage: !isSafeOrange,
+        colorScheme: isSafeOrange ? 'orange' : 'gray',
       };
       this.activeWireTrap = trap;
       this.activeWireSlotIndex = this.activeSlotIndex;
       this.wireTraps.push(trap);
       this.wireLastStaminaDrained = true;
-      this.setNote(`鋼線を設置中（持続20秒 / 威力${finalDamage} / 離すかスタミナ切れでリロード）`);
+      this.setNote(
+        isSafeOrange
+          ? `オレンジ鋼線を設置中（敵専用・自傷なし / 威力${finalDamage} / 離すかスタミナ切れでリロード）`
+          : `灰色鋼線を設置中（自傷あり・高威力 / 威力${finalDamage} / 離すかスタミナ切れでリロード）`
+      );
       return;
     }
 
@@ -2350,7 +2446,12 @@ export class GameEngine {
     if (moved >= WIRE_POINT_SPACING && trap.points.length < 32) {
       trap.points.push({ x: this.player.x, y: this.player.y });
       trap.life = WIRE_TRAP_DURATION_SEC;
-      this.spawnParticles(this.player.x, this.player.y, '#cbd5e1', 2);
+      this.spawnParticles(
+        this.player.x,
+        this.player.y,
+        trap.colorScheme === 'orange' ? '#fb923c' : '#cbd5e1',
+        2
+      );
     }
     if (this.player.stamina <= 0.5) {
       this.finalizeActiveWireTrap();
@@ -2383,10 +2484,10 @@ export class GameEngine {
     const slot = slotIdx >= 0 ? this.weaponSlots[slotIdx] : this.weaponSlots[this.activeSlotIndex];
     if (slot) {
       const w = getWeaponById(slot.weaponId);
-      if (w.archetype === 'wire') {
+      if (isWireArchetype(w.archetype)) {
         slot.magLeft = 0;
         slot.fireCooldown = Math.max(0.15, w.fireCooldown);
-        slot.reloadLeft = Math.max(0.5, w.reloadTime > 0 ? w.reloadTime : 4.5);
+        slot.reloadLeft = Math.max(0.5, w.reloadTime > 0 ? w.reloadTime : 2.25);
         if (slot.usesLeft !== null && slot.usesLeft < 9000) {
           slot.usesLeft = Math.max(0, slot.usesLeft - 1);
         }
@@ -2475,15 +2576,37 @@ export class GameEngine {
               trap.knockback,
               false
             );
-            this.spawnParticles(e.x, e.y, '#e2e8f0', 6);
+            this.spawnParticles(
+              e.x,
+              e.y,
+              trap.colorScheme === 'orange' ? '#fb923c' : '#e2e8f0',
+              6
+            );
           }
         } else {
           trap.hitEnemyIds.delete(e.id);
         }
       }
 
-      // Player self-damage check (disabled while actively laying or airborne/underground)
-      if (!isActive) {
+      // Ground NPC check: steel wire kills residents in 1 hit
+      for (let ni = 0; ni < this.npcs.length; ni++) {
+        const npc = this.npcs[ni];
+        if (npc.alive === false) continue;
+        if (
+          npc.x < minX - pad ||
+          npc.x > maxX + pad ||
+          npc.y < minY - pad ||
+          npc.y > maxY + pad
+        ) {
+          continue;
+        }
+        if (this.isEntityTouchingWireTrap(trap, npc.x, npc.y, 0.36 + WIRE_HIT_RADIUS)) {
+          this.killNpc(npc);
+        }
+      }
+
+      // Player self-damage check (only gray wire damages player; orange wire is enemy-only)
+      if (!isActive && trap.selfDamage) {
         const onGround = this.player.layer === 'ground' && !this.player.isFlying;
         const pHitDist = this.player.radius * 0.85 + WIRE_HIT_RADIUS;
         const inBbox =
@@ -2584,6 +2707,14 @@ export class GameEngine {
         if (applied && knockback !== 0) {
           this.applyKnockback(se, x, y, knockback);
         }
+      }
+    }
+    // NPC blast check: every explosive kills residents within blast radius in 1 hit
+    for (let ni = 0; ni < this.npcs.length; ni++) {
+      const npc = this.npcs[ni];
+      if (npc.alive === false) continue;
+      if (Math.hypot(npc.x - x, npc.y - y) <= aoeRadius + 0.42) {
+        this.killNpc(npc);
       }
     }
     // Player explosive self-damage (grenade, mine, launcher, homing_missile only)
@@ -2788,10 +2919,62 @@ export class GameEngine {
           }
         }
       }
+      // Laser kills any NPC in the beam corridor in 1 hit
+      for (let ni = 0; ni < this.npcs.length; ni++) {
+        const npc = this.npcs[ni];
+        if (npc.alive === false) continue;
+        const dx = npc.x - this.player.x;
+        const dy = npc.y - this.player.y;
+        const along = dx * cosA + dy * sinA;
+        if (along < -0.42 || along > finalRange + 0.42) continue;
+        const perp = Math.abs(-dx * sinA + dy * cosA);
+        if (perp <= beamHalfWidth + 0.42) {
+          this.killNpc(npc);
+        }
+      }
       return;
     }
 
     if (weapon.isMelee) {
+      if (weapon.archetype === 'knife') {
+        soundFX.melee();
+        this.knifeDashTimer = KNIFE_DASH_DURATION;
+        this.knifeDashDirX = Math.cos(this.player.angle);
+        this.knifeDashDirY = Math.sin(this.player.angle);
+        this.knifeDashSpeed = KNIFE_DASH_DIST / KNIFE_DASH_DURATION;
+        this.knifeDashHitIds.clear();
+        this.knifeDashDamage = finalDamage;
+        this.knifeDashElement = element;
+        this.knifeDashRange = finalRange;
+        this.slashes.push({
+          x: this.player.x,
+          y: this.player.y,
+          angle: this.player.angle,
+          range: Math.max(finalRange, KNIFE_DASH_DIST),
+          element,
+          layer: this.player.layer,
+          life: 0.14,
+          maxLife: 0.14,
+          kind: 'slash',
+        });
+        // Immediate close hit check at start of lunge (zero knockback)
+        const nearStart = this.spatialHash.queryRadius(
+          this.player.x,
+          this.player.y,
+          Math.max(1.2, finalRange * 0.75) + 0.8,
+          this.queryBuf
+        );
+        for (let i = 0; i < nearStart.length; i++) {
+          const e = nearStart[i];
+          if (!e.alive) continue;
+          const dist = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          if (dist <= e.radius + this.player.radius + 0.55) {
+            this.knifeDashHitIds.add(e.id);
+            this.applyPlayerHitToEnemy(e, finalDamage, element, this.player.x, this.player.y, e.x, e.y, 0);
+          }
+        }
+        return;
+      }
       soundFX.melee();
       this.slashes.push({
         x: this.player.x,
@@ -2823,6 +3006,17 @@ export class GameEngine {
           this.applyKnockback(e, this.player.x, this.player.y, finalKnockback);
         }
       }
+      // Melee attacks (sword, greatsword, dagger, hammer, spear, etc.) kill NPCs in 1 hit
+      const meleeConeHalf = weapon.archetype === 'hammer' || weapon.archetype === 'greatsword' ? 0.92 : 0.72;
+      for (let ni = 0; ni < this.npcs.length; ni++) {
+        const npc = this.npcs[ni];
+        if (npc.alive === false) continue;
+        const dist = Math.hypot(npc.x - this.player.x, npc.y - this.player.y);
+        if (dist > finalRange + 0.42) continue;
+        const ang = Math.atan2(npc.y - this.player.y, npc.x - this.player.x);
+        if (Math.abs(angleDiff(this.player.angle, ang)) > meleeConeHalf) continue;
+        this.killNpc(npc);
+      }
       // Hammer / charged slam creates a bonus blast shockwave at impact center
       if (weapon.archetype === 'hammer' && finalAoe > 0) {
         const bx = this.player.x + Math.cos(this.player.angle) * (finalRange * 0.75);
@@ -2843,7 +3037,7 @@ export class GameEngine {
         ? 'missile'
         : weapon.archetype === 'flamethrower'
         ? 'flame'
-        : weapon.archetype === 'wire'
+        : isWireArchetype(weapon.archetype)
         ? 'wire'
         : weapon.archetype === 'drone'
         ? 'drone_shot'
@@ -2879,17 +3073,17 @@ export class GameEngine {
         aoeRadius: finalAoe > 0 ? finalAoe : undefined,
         knockback: finalKnockback,
         kind: projKind,
-        life: projKind === 'mine' ? 18 : projKind === 'flame' ? 0.38 : 6,
-        maxLife: projKind === 'mine' ? 18 : projKind === 'flame' ? 0.38 : 6,
+        life: projKind === 'mine' ? 18 : projKind === 'flame' ? 0.38 : projKind === 'drone_shot' ? 8 : 6,
+        maxLife: projKind === 'mine' ? 18 : projKind === 'flame' ? 0.38 : projKind === 'drone_shot' ? 8 : 6,
         homing: weapon.archetype === 'homing_missile' || weapon.archetype === 'drone',
         armed: false,
         pierce:
           weapon.archetype === 'shuriken' ||
-          weapon.archetype === 'wire' ||
+          isWireArchetype(weapon.archetype) ||
           isSnipeActive,
         hitIds:
           weapon.archetype === 'shuriken' ||
-          weapon.archetype === 'wire' ||
+          isWireArchetype(weapon.archetype) ||
           isSnipeActive
             ? []
             : undefined,
@@ -3123,8 +3317,8 @@ export class GameEngine {
     const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
 
     if (enemy.role === 'mid_boss') {
-      // Mid-boss guarantees 1 equipment drop (30% rarity attenuation) + chance of ammo
-      const eq = rollEquipmentDrop('mid_boss', mult);
+      // Mid-boss guarantees 1 equipment drop + chance of ammo
+      const eq = rollEquipmentDrop('mid_boss', mult, 0, false, this.currentStageId, this.profile.bodyClass);
       this.drops.push({ id: this.nextEntityId++, type: 'equipment', equipment: eq, layer: dropLayer, x: enemy.x - 0.5, y: enemy.y, ttl: 120, collected: false });
       this.spawnRandomDrop(enemy.x + 0.5, enemy.y, dropLayer, 'mid_boss');
       if (Math.random() < 0.4) {
@@ -3135,9 +3329,9 @@ export class GameEngine {
     }
 
     if (enemy.role === 'boss') {
-      // Boss guarantees 2 equipment drops (0% rarity attenuation!) + auto-collects them on clear!
-      const eq1 = rollEquipmentDrop('boss', mult);
-      const eq2 = rollEquipmentDrop('boss', mult);
+      // Boss guarantees 2 equipment drops + auto-collects them on clear!
+      const eq1 = rollEquipmentDrop('boss', mult, 0, false, this.currentStageId, this.profile.bodyClass);
+      const eq2 = rollEquipmentDrop('boss', mult, 0, false, this.currentStageId, this.profile.bodyClass);
       this.missionLoot.push({ uid: this.nextLootUid++, item: eq1, recovered: true });
       this.missionLoot.push({ uid: this.nextLootUid++, item: eq2, recovered: true });
       this.verification.bossDefeated = true;
@@ -3148,6 +3342,31 @@ export class GameEngine {
     if (Math.random() < 0.45) {
       this.spawnRandomDrop(enemy.x, enemy.y, dropLayer, enemy.tier);
     }
+  }
+
+  private killNpc(npc: NpcUnit): void {
+    if (npc.alive === false) return;
+    npc.alive = false;
+    npc.deathFlash = 0.95;
+    this.npcKills++;
+    soundFX.playerHurt();
+    this.spawnParticles(npc.x, npc.y, '#dc2626', 14);
+    this.hitMarkers.push({
+      x: npc.x,
+      y: npc.y - 0.9,
+      text: '-600pt',
+      color: '#dc2626',
+      life: 1.4,
+      maxLife: 1.4,
+    });
+    const lastWords = npc.deathLine || '……';
+    this.activeNpcLine = {
+      label: npc.label,
+      text: lastWords,
+      isDeath: true,
+    };
+    this.activeNpcLineTimer = 5.2;
+    this.setNote(`「${npc.label}」が死亡（-600pt）: ${lastWords}`);
   }
 
   private computeScoreBreakdown(): ScoreBreakdown {
@@ -3163,10 +3382,19 @@ export class GameEngine {
     const damagePenalty = Math.min(2500, Math.round(this.damageTaken * 10));
     const mpPenalty = Math.min(1200, Math.round(this.mpUsed * 0.6));
     const alertPenalty = isIntel ? Math.min(2500, this.alertsTriggered * 300) : Math.min(1000, this.alertsTriggered * 60);
-    const totalScore = Math.max(
-      100,
-      baseScore + stealthBonus + dialogueBonus + timeBonus - ammoPenalty - damagePenalty - mpPenalty - alertPenalty
-    );
+    const npcKillPenalty = this.npcKills * 600;
+    const rawTotal =
+      baseScore +
+      stealthBonus +
+      dialogueBonus +
+      timeBonus -
+      ammoPenalty -
+      damagePenalty -
+      mpPenalty -
+      alertPenalty -
+      npcKillPenalty;
+    // Allow negative total score when residents are killed
+    const totalScore = this.npcKills > 0 ? rawTotal : Math.max(100, rawTotal);
     const rank: ScoreRank = isIntel
       ? totalScore >= 7200
         ? 'S'
@@ -3202,6 +3430,8 @@ export class GameEngine {
       dialogueBonus,
       dialoguesCollected: this.dialoguesCollected,
       dialogueTotal: this.dialogueTotal,
+      npcKills: this.npcKills,
+      npcKillPenalty,
       achievedAt: new Date().toISOString(),
     };
   }
@@ -3303,20 +3533,19 @@ export class GameEngine {
     if (!this.dataServer) return;
     const tier = this.getDefenseDistrictTier(); // 0 (Okinawa #3) .. 9 (Tokyo #93)
     const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-    const region = getRegionForStage(this.currentStageId);
 
-    type DefArchetype = 'normal' | 'sword' | 'gun' | 'fast' | 'shield' | 'sniper' | 'steady';
+    type DefArchetype = 'normal' | 'sword' | 'fast' | 'shield' | 'steady';
     const poolByTier: Record<number, DefArchetype[]> = {
-      0: ['normal'], // 3: 沖縄 — 歩兵のみ・飛び道具なし
-      1: ['normal', 'sword', 'gun', 'gun'], // 13: 九州 — 歩兵・ハンドガン混合
-      2: ['normal', 'sword', 'gun', 'fast', 'fast'], // 23: 中国 — 高速型まじり
-      3: ['normal', 'gun', 'fast', 'shield', 'shield'], // 33: 四国 — 盾など高耐久まじり
-      4: ['normal', 'sword', 'gun', 'fast', 'shield'], // 43: 近畿 — 混合強化
-      5: ['gun', 'fast', 'shield', 'sniper', 'sniper'], // 53: 中部 — スナイパー導入
-      6: ['gun', 'fast', 'fast', 'shield', 'sniper'], // 63: 東北 — 高速+盾+スナイパー
-      7: ['fast', 'shield', 'sniper', 'steady', 'steady'], // 73: 北海道 — ノックバック耐性混じり
-      8: ['fast', 'fast', 'shield', 'sniper', 'sniper', 'steady'], // 83: 関東 — 高難度混成
-      9: ['shield', 'shield', 'sniper', 'sniper', 'fast', 'fast', 'steady', 'steady'], // 93: 東京 — フル編成最高難度
+      0: ['normal'], // 3: 沖縄 — 歩兵のみ・飛び道具なし・飛行なし
+      1: ['normal', 'sword'], // 13: 九州 — 歩兵・近接のみ
+      2: ['normal', 'sword', 'fast', 'fast'], // 23: 中国 — 高速型まじり
+      3: ['normal', 'fast', 'shield', 'shield'], // 33: 四国 — 盾など高耐久まじり
+      4: ['normal', 'sword', 'fast', 'shield'], // 43: 近畿 — 混合強化
+      5: ['normal', 'sword', 'fast', 'shield', 'shield'], // 53: 中部 — 盾強化
+      6: ['sword', 'fast', 'fast', 'shield', 'shield'], // 63: 東北 — 高速+盾
+      7: ['sword', 'fast', 'shield', 'steady', 'steady'], // 73: 北海道 — ノックバック耐性混じり
+      8: ['fast', 'fast', 'shield', 'shield', 'steady', 'steady'], // 83: 関東 — 高難度混成
+      9: ['shield', 'shield', 'fast', 'fast', 'steady', 'steady'], // 93: 東京 — フル編成最高難度
     };
     const countByTier = [1, 4, 4, 5, 5, 6, 6, 7, 8, 9];
     const pool = poolByTier[tier] || poolByTier[0];
@@ -3355,27 +3584,21 @@ export class GameEngine {
       }
 
       const role: EnemyRole =
-        arch === 'gun' || arch === 'sniper'
-          ? 'gun'
-          : arch === 'shield' || arch === 'steady'
+        arch === 'shield' || arch === 'steady'
           ? 'shield'
           : arch === 'sword'
           ? 'sword'
           : 'normal';
 
-      const layer: Layer =
-        tier >= 3 && role === 'gun' && arch !== 'sniper' && region.hasAirThreat && Math.random() < 0.2
-          ? 'air'
-          : 'ground';
+      // Defense stages have no flying enemies (ground only)
+      const layer: Layer = 'ground';
       const stats = getEffectiveRoleStats(role);
       const hpMul =
         arch === 'steady' ? 1.55 : arch === 'shield' ? 1.25 : arch === 'fast' ? 0.85 : 1.0;
       const tierScale = 1 + tier * 0.08;
       const hp = Math.max(1, Math.round(stats.baseHp * mult * hpMul * tierScale));
       const dmg =
-        arch === 'sniper'
-          ? stats.baseDamage * 1.6
-          : arch === 'steady'
+        arch === 'steady'
           ? stats.baseDamage * 1.25
           : stats.baseDamage;
       const speed =
@@ -3383,8 +3606,6 @@ export class GameEngine {
           ? stats.speed * 1.58
           : arch === 'steady'
           ? stats.speed * 0.92
-          : arch === 'sniper'
-          ? stats.speed * 0.85
           : stats.speed * 1.05;
       const ang = Math.atan2(ds.y - ey, ds.x - ex);
 
@@ -3416,7 +3637,7 @@ export class GameEngine {
         coneHalfAngle: Math.PI,
         state: 'chase',
         attackCooldown: 0.45 + Math.random() * 0.45,
-        attackInterval: arch === 'sniper' ? 2.1 : stats.attackInterval,
+        attackInterval: stats.attackInterval,
         hitFlash: 0,
         discovered: true,
         ambushTimer: 0,
@@ -3429,13 +3650,11 @@ export class GameEngine {
         alive: true,
         variant: Math.floor(Math.random() * 3),
         isFast: arch === 'fast',
-        isSniper: arch === 'sniper',
+        isSniper: false,
         knockbackResist: arch === 'steady',
         unitLabel:
           arch === 'fast'
             ? '高速'
-            : arch === 'sniper'
-            ? '狙撃'
             : arch === 'steady'
             ? '不動'
             : undefined,
@@ -3453,7 +3672,15 @@ export class GameEngine {
         this.activeNpcLine = null;
       }
     }
+    let closestSpeakNpc: NpcUnit | null = null;
+    let closestSpeakDist = 3.0;
     for (const npc of this.npcs) {
+      if (npc.alive === false) {
+        if ((npc.deathFlash ?? 0) > 0) {
+          npc.deathFlash = Math.max(0, (npc.deathFlash ?? 0) - dt);
+        }
+        continue;
+      }
       const dist = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
 
       // Gentle wandering around home position while player isn't right next to them
@@ -3500,18 +3727,33 @@ export class GameEngine {
           });
           this.spawnParticles(npc.x, npc.y, '#fbbf24', 10);
           this.setNote(`会話情報回収！ボーナス +${npc.bonusPoints}pt (${this.dialoguesCollected}/${this.dialogueTotal})`);
-        }
-        if (isFirstBonusCollect || !npc.spoken || !this.activeNpcLine || this.activeNpcLine.text !== npc.line) {
-          npc.spoken = true;
           this.activeNpcLine = {
             label: npc.label,
             text: npc.line,
             bonusPoints: npc.bonusPoints,
-            justCollected: isFirstBonusCollect,
+            justCollected: true,
           };
-          this.activeNpcLineTimer = 4.6;
+          this.activeNpcLineTimer = 5.0;
+        }
+        if (dist <= closestSpeakDist) {
+          closestSpeakDist = dist;
+          closestSpeakNpc = npc;
         }
       }
+    }
+    // Show the closest living resident's line without cutting off a freshly shown death line
+    if (
+      closestSpeakNpc &&
+      !(this.activeNpcLine?.isDeath && this.activeNpcLineTimer > 1.2) &&
+      (!closestSpeakNpc.spoken || !this.activeNpcLine || this.activeNpcLine.text !== closestSpeakNpc.line)
+    ) {
+      closestSpeakNpc.spoken = true;
+      this.activeNpcLine = {
+        label: closestSpeakNpc.label,
+        text: closestSpeakNpc.line,
+        bonusPoints: closestSpeakNpc.bonusPoints,
+      };
+      this.activeNpcLineTimer = 4.6;
     }
 
     // 2) Data Server / Data Center objectives (Ep 1-2 intel, Ep 3 defense)
@@ -3524,7 +3766,7 @@ export class GameEngine {
           if (ds.progress >= ds.targetTime) {
             ds.completed = true;
             const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-            const eq = rollEquipmentDrop('mid_boss', mult);
+            const eq = rollEquipmentDrop('mid_boss', mult, 0, false, this.currentStageId, this.profile.bodyClass);
             this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
             this.completeMissionVictory(`データ取得完了！報酬「${eq.name}」獲得`);
           }
@@ -3566,10 +3808,8 @@ export class GameEngine {
 
         if (ds.progress >= ds.targetTime) {
           ds.completed = true;
-          const tier = this.getDefenseDistrictTier();
-          const rarityBoost = Math.min(4, Math.floor((tier + 1) / 2));
           const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-          const eq = rollEquipmentDrop('boss', mult, rarityBoost, true);
+          const eq = rollEquipmentDrop('boss', mult, 0, true, this.currentStageId, this.profile.bodyClass);
           this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
           this.completeMissionVictory(
             `防衛成功！90秒耐久完了（ロック ${Math.round(ds.lockPercent ?? 0)}%）報酬「${eq.name}」`
@@ -3582,7 +3822,7 @@ export class GameEngine {
     if (this.waveConfig.mode === 'kill') {
       if (this.player.kills >= this.waveConfig.targetDefeats) {
         const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-        const eq = rollEquipmentDrop('boss', mult);
+        const eq = rollEquipmentDrop('boss', mult, 0, false, this.currentStageId, this.profile.bodyClass);
         this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
         this.completeMissionVictory(`強襲ウェーブ全滅成功！報酬「${eq.name}」獲得`);
         return;
@@ -3600,7 +3840,7 @@ export class GameEngine {
     } else if (this.waveConfig.mode === 'timed') {
       if (this.player.kills >= this.waveConfig.targetDefeats) {
         const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-        const eq = rollEquipmentDrop('boss', mult);
+        const eq = rollEquipmentDrop('boss', mult, 0, false, this.currentStageId, this.profile.bodyClass);
         this.missionLoot.push({ uid: this.nextLootUid++, item: eq, recovered: true });
         this.completeMissionVictory(`時間制強襲ステージ突破！報酬「${eq.name}」獲得`);
         return;
@@ -3625,9 +3865,8 @@ export class GameEngine {
       this.drops.push({ id: this.nextEntityId++, type: 'ammo', layer, x, y, ttl: 90, collected: false });
     } else if (r < eqThreshold) {
       const mult = getEffectiveMultiplier(this.config.difficultyKey, this.config.shuraMultiplier);
-      const rarityBoost = isDefense ? Math.min(4, Math.floor((defTier + 1) / 2)) : 0;
       const forceWeapon = isDefense && defTier >= 6 && Math.random() < 0.8;
-      const eq = rollEquipmentDrop(tier, mult, rarityBoost, forceWeapon);
+      const eq = rollEquipmentDrop(tier, mult, 0, forceWeapon, this.currentStageId, this.profile.bodyClass);
       this.drops.push({ id: this.nextEntityId++, type: 'equipment', equipment: eq, layer, x, y, ttl: 90, collected: false });
     } else if (r < 0.54) {
       this.drops.push({ id: this.nextEntityId++, type: 'max_hp', layer, x, y, ttl: 45, collected: false });
@@ -4117,7 +4356,7 @@ export class GameEngine {
     isProjectile = false,
     labelOverride?: string
   ): void {
-    if (this.player.invulnTimer > 0) return;
+    if (this.player.invulnTimer > 0 || this.knifeDashTimer > 0) return;
 
     const armor = getArmorById(this.profile.equippedArmorId);
 
@@ -4293,6 +4532,25 @@ export class GameEngine {
             continue;
           }
         }
+        // Player projectile hits NPCs in 1 hit (every weapon kills residents!)
+        let hitNpc = false;
+        for (let ni = 0; ni < this.npcs.length; ni++) {
+          const npc = this.npcs[ni];
+          if (npc.alive === false) continue;
+          if (Math.hypot(p.x - npc.x, p.y - npc.y) <= 0.42 + p.radius) {
+            this.killNpc(npc);
+            if (p.aoeRadius && p.aoeRadius > 0) {
+              this.detonateExplosion(p.x, p.y, p.aoeRadius, p.damage, p.element, p.knockback || 0, -1, Boolean(p.selfDamage));
+            }
+            if (!p.pierce) {
+              this.projectiles.splice(i, 1);
+              hitNpc = true;
+              break;
+            }
+          }
+        }
+        if (hitNpc) continue;
+
         const near = this.spatialHash.queryRadius(p.x, p.y, 2.0, this.queryBuf);
         this.verification.spatialHashChecks++;
         let hit = false;
@@ -5000,14 +5258,47 @@ export class GameEngine {
 
     // 5c. Render Wandering Humanoid NPCs (simple puppet shape, NO emotion label words)
     // Bonus dialogue units on stages 1-2 display their point value beforehand!
+    // Speech bubble for the single closest living NPC within 3.0 tiles is rendered on TOP of all layers later.
+    let closestBubbleNpc: NpcUnit | null = null;
+    let closestBubbleDist = 3.0;
+    for (const npc of this.npcs) {
+      if (npc.alive === false) continue;
+      const d = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
+      if (d <= closestBubbleDist) {
+        closestBubbleDist = d;
+        closestBubbleNpc = npc;
+      }
+    }
     for (const npc of this.npcs) {
       if (npc.x < minCellX - 2 || npc.x > maxCellX + 2 || npc.y < minCellY - 2 || npc.y > maxCellY + 2) continue;
       const sx = originX + npc.x * cellPx;
       const sy = originY + npc.y * cellPx;
+      if (npc.alive === false) {
+        const df = npc.deathFlash ?? 0;
+        if (df <= 0) continue;
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, df / 0.5);
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.35)';
+        ctx.beginPath();
+        ctx.ellipse(sx, sy + 5, 11, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#991b1b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx - 5, sy - 5);
+        ctx.lineTo(sx + 5, sy + 5);
+        ctx.moveTo(sx + 5, sy - 5);
+        ctx.lineTo(sx - 5, sy + 5);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
       const dist = Math.hypot(this.player.x - npc.x, this.player.y - npc.y);
       const isBonus = Boolean(npc.bonusPoints);
       const collected = Boolean(npc.collected);
-      const scale = Math.max(0.75, Math.min(1.25, cellPx / 28));
+      const persona = npc.persona ?? inferNpcPersona(npc.label, npc.line);
+      const baseScale = Math.max(0.75, Math.min(1.25, cellPx / 28));
+      const scale = persona === 'child' ? baseScale * 0.72 : persona === 'elder' ? baseScale * 0.9 : baseScale;
       const swing = dist > 2.2 ? Math.sin(npc.walkPhase ?? 0) * 3.2 * scale : 0;
 
       ctx.save();
@@ -5028,9 +5319,42 @@ export class GameEngine {
       ctx.ellipse(sx, sy + 9.5 * scale, 7.5 * scale, 3 * scale, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      const bodyColor = isBonus ? (collected ? '#64748b' : '#d97706') : '#0f766e';
+      // Persona color palettes:
+      // - female: soft light pink
+      // - male: warm orange
+      // - child: smaller frame with bright yellow-peach shirt & sky cap
+      // - elder: slightly hunched, silver hair, muted warm-slate coat & wooden cane
+      const bodyColor = isBonus && collected
+        ? '#64748b'
+        : persona === 'female'
+        ? '#f472b6'
+        : persona === 'child'
+        ? '#fbbf24'
+        : persona === 'elder'
+        ? '#a8a29e'
+        : '#f97316';
       const headColor = '#fde68a';
-      const outlineColor = '#0f172a';
+      const outlineColor =
+        persona === 'female'
+          ? '#831843'
+          : persona === 'elder'
+          ? '#44403c'
+          : '#0f172a';
+      const hunchY = persona === 'elder' ? 1.8 * scale : 0;
+
+      // Walking cane for elder NPCs
+      if (persona === 'elder') {
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 2.0 * scale;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(sx + 6.8 * scale, sy - 0.5 * scale + hunchY);
+        ctx.lineTo(sx + 8.6 * scale, sy + 9.2 * scale);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx + 6.2 * scale, sy - 0.7 * scale + hunchY, 1.3 * scale, Math.PI, 0);
+        ctx.stroke();
+      }
 
       // Legs (walking stride)
       ctx.strokeStyle = '#1e293b';
@@ -5047,38 +5371,108 @@ export class GameEngine {
       ctx.strokeStyle = bodyColor;
       ctx.lineWidth = 2.4 * scale;
       ctx.beginPath();
-      ctx.moveTo(sx - 4 * scale, sy - 4 * scale);
-      ctx.lineTo(sx - 6.8 * scale + swing * 0.7, sy + 2 * scale);
-      ctx.moveTo(sx + 4 * scale, sy - 4 * scale);
-      ctx.lineTo(sx + 6.8 * scale - swing * 0.7, sy + 2 * scale);
+      ctx.moveTo(sx - 4 * scale, sy - 4 * scale + hunchY);
+      ctx.lineTo(sx - 6.8 * scale + swing * 0.7, sy + 2 * scale + hunchY * 0.5);
+      ctx.moveTo(sx + 4 * scale, sy - 4 * scale + hunchY);
+      ctx.lineTo(
+        sx + 6.8 * scale - (persona === 'elder' ? 0 : swing * 0.7),
+        sy + (persona === 'elder' ? 0.5 : 2) * scale + hunchY * 0.5
+      );
       ctx.stroke();
 
-      // Torso (rounded tunic/coat)
+      // Torso (dress/skirt flare for female, compact tunic for child, coat for elder/male)
       ctx.fillStyle = bodyColor;
       ctx.strokeStyle = outlineColor;
       ctx.lineWidth = 1.2 * scale;
+      if (persona === 'female') {
+        ctx.beginPath();
+        ctx.moveTo(sx - 4.2 * scale, sy - 5.2 * scale);
+        ctx.lineTo(sx + 4.2 * scale, sy - 5.2 * scale);
+        ctx.lineTo(sx + 6.2 * scale, sy + 4.4 * scale);
+        ctx.lineTo(sx - 6.2 * scale, sy + 4.4 * scale);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.roundRect(
+          sx - 4.8 * scale,
+          sy - 5.5 * scale + hunchY,
+          9.6 * scale,
+          9.2 * scale,
+          3 * scale
+        );
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Bonus highlight sash so bonus residents stay clearly noticeable
+      if (isBonus && !collected) {
+        ctx.strokeStyle = '#fef3c7';
+        ctx.lineWidth = 1.6 * scale;
+        ctx.beginPath();
+        ctx.moveTo(sx - 4.2 * scale, sy - 4.4 * scale + hunchY);
+        ctx.lineTo(sx + 4.2 * scale, sy + 3.2 * scale);
+        ctx.stroke();
+      }
+
+      // Head
+      const headY = sy - 9.8 * scale + hunchY;
+      const headR = persona === 'child' ? 5.2 * scale : 4.6 * scale;
+      ctx.fillStyle = headColor;
+      ctx.strokeStyle = outlineColor;
+      ctx.lineWidth = 1.2 * scale;
       ctx.beginPath();
-      ctx.roundRect(sx - 4.8 * scale, sy - 5.5 * scale, 9.6 * scale, 9.2 * scale, 3 * scale);
+      ctx.arc(sx, headY, headR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      // Head
-      ctx.fillStyle = headColor;
-      ctx.beginPath();
-      ctx.arc(sx, sy - 9.8 * scale, 4.6 * scale, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      // Persona hair/headgear accent
+      if (persona === 'female') {
+        ctx.fillStyle = '#fbcfe8';
+        ctx.beginPath();
+        ctx.arc(sx, headY - 1.1 * scale, headR * 0.96, Math.PI, Math.PI * 2);
+        ctx.fill();
+        // Side locks
+        ctx.fillStyle = '#f9a8d4';
+        ctx.beginPath();
+        ctx.ellipse(sx - headR * 0.85, headY + 0.8 * scale, 1.5 * scale, 2.8 * scale, 0.15, 0, Math.PI * 2);
+        ctx.ellipse(sx + headR * 0.85, headY + 0.8 * scale, 1.5 * scale, 2.8 * scale, -0.15, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (persona === 'child') {
+        // Cute sky-blue cap so children stand out instantly
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#0369a1';
+        ctx.lineWidth = 1 * scale;
+        ctx.beginPath();
+        ctx.arc(sx, headY - 1.0 * scale, headR * 1.02, Math.PI, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(sx - headR * 0.9, headY - 1.0 * scale);
+        ctx.lineTo(sx + headR * 1.25, headY - 0.6 * scale);
+        ctx.stroke();
+      } else if (persona === 'elder') {
+        // Silver-white hair & soft glasses line
+        ctx.fillStyle = '#f1f5f9';
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 0.9 * scale;
+        ctx.beginPath();
+        ctx.arc(sx, headY - 1.2 * scale, headR * 1.0, Math.PI, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       // Simple eyes
       ctx.fillStyle = '#0f172a';
       ctx.beginPath();
-      ctx.arc(sx - 1.5 * scale, sy - 10 * scale, 0.75 * scale, 0, Math.PI * 2);
-      ctx.arc(sx + 1.5 * scale, sy - 10 * scale, 0.75 * scale, 0, Math.PI * 2);
+      ctx.arc(sx - 1.5 * scale, headY + (persona === 'child' ? 0.5 : -0.2) * scale, (persona === 'child' ? 0.9 : 0.75) * scale, 0, Math.PI * 2);
+      ctx.arc(sx + 1.5 * scale, headY + (persona === 'child' ? 0.5 : -0.2) * scale, (persona === 'child' ? 0.9 : 0.75) * scale, 0, Math.PI * 2);
       ctx.fill();
 
       // Always display preset point badge above the 3 bonus dialogue units
-      const badgeY = sy - 18 * scale - 16;
       if (isBonus) {
+        const badgeY = sy - 18 * baseScale - 16;
         const ptLabel = collected ? '回収済' : `+${npc.bonusPoints}pt`;
         ctx.font = 'bold 10px "JetBrains Mono", monospace';
         const bw = ctx.measureText(ptLabel).width + 12;
@@ -5095,25 +5489,6 @@ export class GameEngine {
         ctx.fillText(ptLabel, sx, badgeY + 8);
       }
 
-      // Subtle speech bubble with dialogue WORDS ONLY (shown only when player walks close)
-      if (dist <= 3.0) {
-        const bubbleText = npc.line.length > 22 ? `${npc.line.slice(0, 22)}…` : npc.line;
-        ctx.font = '10px sans-serif';
-        const tw = Math.min(220, ctx.measureText(bubbleText).width + 12);
-        const bx = sx - tw / 2;
-        const by = isBonus ? badgeY - 21 : sy - 18 * scale - 19;
-        ctx.fillStyle = 'rgba(255, 251, 235, 0.88)';
-        ctx.strokeStyle = 'rgba(217, 119, 6, 0.72)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(bx, by, tw, 17, 4);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#334155';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(bubbleText, sx, by + 8.5);
-      }
       ctx.restore();
     }
 
@@ -5175,8 +5550,9 @@ export class GameEngine {
         ctx.globalAlpha = fadeAlpha;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
+        const isOrange = trap.colorScheme === 'orange';
         // Subtle ground shadow
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+        ctx.strokeStyle = isOrange ? 'rgba(124, 45, 18, 0.34)' : 'rgba(15, 23, 42, 0.35)';
         ctx.lineWidth = Math.max(4.5, cellPx * 0.14);
         ctx.beginPath();
         trap.points.forEach((pt, idx) => {
@@ -5186,17 +5562,23 @@ export class GameEngine {
           else ctx.lineTo(px, py);
         });
         ctx.stroke();
-        // Main tension steel wire (amber warning in last 4s)
-        ctx.strokeStyle =
-          trap.life < 4.0 && trap !== this.activeWireTrap ? '#d97706' : '#334155';
+        // Main tension steel wire (orange safe / gray self-damaging)
+        const isExpiring = trap.life < 4.0 && trap !== this.activeWireTrap;
+        ctx.strokeStyle = isOrange
+          ? isExpiring
+            ? '#fbbf24'
+            : '#ea580c'
+          : isExpiring
+          ? '#d97706'
+          : '#334155';
         ctx.lineWidth = Math.max(2.6, cellPx * 0.08);
         ctx.stroke();
-        // Metallic sheen
-        ctx.strokeStyle = '#e2e8f0';
+        // Sheen
+        ctx.strokeStyle = isOrange ? '#fed7aa' : '#e2e8f0';
         ctx.lineWidth = Math.max(1, cellPx * 0.028);
         ctx.stroke();
-        // Steel anchor stakes
-        ctx.fillStyle = '#0f172a';
+        // Anchor stakes
+        ctx.fillStyle = isOrange ? '#7c2d12' : '#0f172a';
         for (let i = 0; i < trap.points.length; i += 2) {
           const pt = trap.points[i];
           ctx.beginPath();
@@ -5438,6 +5820,79 @@ export class GameEngine {
     }
 
     ctx.restore();
+
+    // 5.5 Topmost NPC speech bubble pass (always above walls, enemies, air units, and scope vignette)
+    if (closestBubbleNpc && closestBubbleNpc.alive !== false) {
+      const sx = originX + closestBubbleNpc.x * cellPx;
+      const sy = originY + closestBubbleNpc.y * cellPx;
+      const isBonus = Boolean(closestBubbleNpc.bonusPoints);
+      const baseScale = Math.max(0.75, Math.min(1.25, cellPx / 28));
+      const persona = closestBubbleNpc.persona ?? inferNpcPersona(closestBubbleNpc.label, closestBubbleNpc.line);
+      const bubbleText =
+        closestBubbleNpc.line.length > 26
+          ? `${closestBubbleNpc.line.slice(0, 26)}…`
+          : closestBubbleNpc.line;
+
+      ctx.save();
+      ctx.font = 'bold 11px sans-serif';
+      const tw = Math.min(300, Math.max(64, ctx.measureText(bubbleText).width + 16));
+      const th = 22;
+      const rawBy = isBonus ? sy - 18 * baseScale - 42 : sy - 18 * baseScale - 26;
+      const bx = Math.max(headerRowW + 6, Math.min(cssW - tw - 6, sx - tw / 2));
+      const by = Math.max(headerColH + 6, Math.min(cssH - th - 6, rawBy));
+
+      const bubbleBg =
+        persona === 'female'
+          ? 'rgba(255, 241, 242, 0.96)'
+          : persona === 'child'
+          ? 'rgba(240, 249, 255, 0.96)'
+          : persona === 'elder'
+          ? 'rgba(245, 245, 244, 0.96)'
+          : 'rgba(255, 247, 237, 0.96)';
+      const bubbleBorder =
+        persona === 'female'
+          ? '#ec4899'
+          : persona === 'child'
+          ? '#0284c7'
+          : persona === 'elder'
+          ? '#78716c'
+          : '#ea580c';
+
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.24)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = bubbleBg;
+      ctx.strokeStyle = bubbleBorder;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw, th, 6);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.stroke();
+
+      // Tiny pointer triangle anchored toward NPC head
+      const tipX = Math.max(bx + 10, Math.min(bx + tw - 10, sx));
+      ctx.fillStyle = bubbleBg;
+      ctx.beginPath();
+      ctx.moveTo(tipX - 5, by + th - 1);
+      ctx.lineTo(tipX, by + th + 5);
+      ctx.lineTo(tipX + 5, by + th - 1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = bubbleBorder;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(tipX - 5, by + th);
+      ctx.lineTo(tipX, by + th + 5);
+      ctx.lineTo(tipX + 5, by + th);
+      ctx.stroke();
+
+      ctx.fillStyle = '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(bubbleText, bx + tw / 2, by + th / 2);
+      ctx.restore();
+    }
 
     // 6. Spreadsheet Column (A, B, C...) & Row (1, 2, 3...) Headers
     if (this.config.showGridHeaders) {

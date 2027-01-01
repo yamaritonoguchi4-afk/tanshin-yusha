@@ -148,8 +148,15 @@ export function WeaponIconSvg({
       {iconType === 'wire' && (
         <>
           <rect x="2" y="9.5" width="5" height="5" rx="1" fill="#334155" />
-          <line x1="7" y1="12" x2="17" y2="12" stroke={accent} strokeWidth="1.8" />
+          <line x1="7" y1="12" x2="17" y2="12" stroke="#64748b" strokeWidth="1.8" />
           <polygon points="16,8.5 22,12 16,15.5" fill="#cbd5e1" />
+        </>
+      )}
+      {iconType === 'wire_orange' && (
+        <>
+          <rect x="2" y="9.5" width="5" height="5" rx="1" fill="#7c2d12" />
+          <line x1="7" y1="12" x2="17" y2="12" stroke="#ea580c" strokeWidth="1.8" />
+          <polygon points="16,8.5 22,12 16,15.5" fill="#fdba74" />
         </>
       )}
       {iconType === 'drone' && (

@@ -238,13 +238,31 @@ export function drawWeaponIcon(
     case 'wire':
       ctx.fillStyle = '#334155';
       ctx.fillRect(-s * 0.2, -s * 0.2, s * 0.36, s * 0.4);
-      ctx.strokeStyle = accent;
+      ctx.strokeStyle = '#64748b';
       ctx.lineWidth = Math.max(1, s * 0.1);
       ctx.beginPath();
       ctx.moveTo(s * 0.15, 0);
       ctx.lineTo(s * 0.95, 0);
       ctx.stroke();
       ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.moveTo(s * 0.85, -s * 0.18);
+      ctx.lineTo(s * 1.18, 0);
+      ctx.lineTo(s * 0.85, s * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      break;
+
+    case 'wire_orange':
+      ctx.fillStyle = '#7c2d12';
+      ctx.fillRect(-s * 0.2, -s * 0.2, s * 0.36, s * 0.4);
+      ctx.strokeStyle = '#ea580c';
+      ctx.lineWidth = Math.max(1, s * 0.1);
+      ctx.beginPath();
+      ctx.moveTo(s * 0.15, 0);
+      ctx.lineTo(s * 0.95, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#fdba74';
       ctx.beginPath();
       ctx.moveTo(s * 0.85, -s * 0.18);
       ctx.lineTo(s * 1.18, 0);

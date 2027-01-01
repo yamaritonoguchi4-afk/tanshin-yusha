@@ -5,6 +5,7 @@ import {
   DROP_DIFFICULTY_LEVELS,
   getAllEffectiveArmors,
   getAllEffectiveWeapons,
+  getHigherTierDropChances,
   TIER_DEFS,
   WEAPON_ARCHETYPE_LIST,
 } from '../game/catalog';
@@ -702,32 +703,64 @@ export function WeaponEditor({ onEquipAndTest, onLaunchTestRange, onChanged }: W
 
       {subTab === 'drops' && (
         <div className="sheet-scroll flex-1 overflow-auto bg-white p-4">
-          <div className="mb-2 text-xs text-slate-600">
-            敵倍率に応じて100段階（Lv.1〜Lv.100）のドロップ難易度が自動的に割り当てられます。
-            一般(減衰80%) / 中ボス(減衰30%) / ボス(減衰0%・装備2個確定)。
+          <div className="mb-3 space-y-1 rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+            <div>
+              <strong>基本レア度上限:</strong> 選択した敵倍率に応じて ★1（VeryEasy）〜★6（Lunatic）の基準レア度上限が決まります。
+              ボスは基準上限が中心（装備2個確定）、中ボスは上限付近、一般敵は下位レア中心で抽選されます。
+            </div>
+            <div>
+              <strong>60ステージ以降の上位ドロップ:</strong> 60話以降は選択難易度より <strong>+1段上のレア度</strong> が稀にドロップし、
+              80話以降は <strong>+2段上</strong> も極稀にドロップします（100話に向けて確率が緩やかに上昇）。
+            </div>
+            <div>
+              <strong>武器種の制限:</strong> ドロップする武器は<strong>現在装備中の体装備（ナイト / ウィッチ / タンク / シーフ）で装備できる武器種のみ</strong>が抽選されます。
+            </div>
           </div>
-          <table className="w-full max-w-4xl border-collapse border border-slate-300 text-left text-xs">
+          <table className="w-full max-w-5xl border-collapse border border-slate-300 text-left text-xs">
             <thead className="sticky top-0 bg-slate-100 text-[11px] font-semibold text-slate-700">
               <tr>
-                <th className="border border-slate-300 px-2 py-1.5 text-center">Lv</th>
+                <th className="border border-slate-300 px-2 py-1.5 text-center">Lv/話</th>
                 <th className="border border-slate-300 px-2 py-1.5">難易度帯</th>
                 <th className="border border-slate-300 px-2 py-1.5 text-right">推奨敵倍率</th>
-                <th className="border border-slate-300 px-2 py-1.5 text-center">レア度上限</th>
-                <th className="border border-slate-300 px-2 py-1.5 text-right">追加ドロップ率</th>
-                <th className="border border-slate-300 px-2 py-1.5 text-right">研究ボーナス率</th>
+                <th className="border border-slate-300 px-2 py-1.5 text-center">基準上限</th>
+                <th className="border border-slate-300 px-2 py-1.5 text-right">一般 +1段</th>
+                <th className="border border-slate-300 px-2 py-1.5 text-right">中ボス +1段</th>
+                <th className="border border-slate-300 px-2 py-1.5 text-right">ボス +1段</th>
+                <th className="border border-slate-300 px-2 py-1.5 text-right">ボス +2段</th>
               </tr>
             </thead>
             <tbody className="font-mono tabular-nums">
-              {DROP_DIFFICULTY_LEVELS.map((d) => (
-                <tr key={d.level} className="hover:bg-slate-50">
-                  <td className="border border-slate-200 px-2 py-1 text-center font-semibold">Lv.{d.level}</td>
-                  <td className="border border-slate-200 px-2 py-1 font-sans">{d.tierName}</td>
-                  <td className="border border-slate-200 px-2 py-1 text-right">{d.enemyMultiplier}×</td>
-                  <td className="border border-slate-200 px-2 py-1 text-center">★{d.rarityCap}</td>
-                  <td className="border border-slate-200 px-2 py-1 text-right">{(d.bonusDropChance * 100).toFixed(1)}%</td>
-                  <td className="border border-slate-200 px-2 py-1 text-right">{(d.researchBonusChance * 100).toFixed(1)}%</td>
-                </tr>
-              ))}
+              {DROP_DIFFICULTY_LEVELS.map((d) => {
+                const nOdds = getHigherTierDropChances(d.level, 'normal');
+                const mOdds = getHigherTierDropChances(d.level, 'mid_boss');
+                const bOdds = getHigherTierDropChances(d.level, 'boss');
+                const isOverZone = d.level >= 60;
+                return (
+                  <tr
+                    key={d.level}
+                    className={isOverZone ? 'bg-amber-50/40 hover:bg-amber-50' : 'hover:bg-slate-50'}
+                  >
+                    <td className="border border-slate-200 px-2 py-1 text-center font-semibold">
+                      Lv.{d.level}
+                    </td>
+                    <td className="border border-slate-200 px-2 py-1 font-sans">{d.tierName}</td>
+                    <td className="border border-slate-200 px-2 py-1 text-right">{d.enemyMultiplier}×</td>
+                    <td className="border border-slate-200 px-2 py-1 text-center">★{d.rarityCap}</td>
+                    <td className="border border-slate-200 px-2 py-1 text-right">
+                      {nOdds.plusOneChance > 0 ? `${(nOdds.plusOneChance * 100).toFixed(1)}%` : '—'}
+                    </td>
+                    <td className="border border-slate-200 px-2 py-1 text-right">
+                      {mOdds.plusOneChance > 0 ? `${(mOdds.plusOneChance * 100).toFixed(1)}%` : '—'}
+                    </td>
+                    <td className="border border-slate-200 px-2 py-1 text-right">
+                      {bOdds.plusOneChance > 0 ? `${(bOdds.plusOneChance * 100).toFixed(1)}%` : '—'}
+                    </td>
+                    <td className="border border-slate-200 px-2 py-1 text-right">
+                      {bOdds.plusTwoChance > 0 ? `${(bOdds.plusTwoChance * 100).toFixed(1)}%` : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

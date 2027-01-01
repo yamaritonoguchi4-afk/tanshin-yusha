@@ -9,7 +9,51 @@ import {
   SPECIAL_CATALOG,
   WEAPON_CATALOG,
 } from './catalog';
-import { BodyClass, DEFAULT_KEY_BINDINGS, PlayerProfile, ScoreBreakdown, StageScoreRecord } from './types';
+import { BodyClass, ClassLoadout, DEFAULT_KEY_BINDINGS, PlayerProfile, ScoreBreakdown, StageScoreRecord } from './types';
+
+const ALL_BODY_CLASSES: BodyClass[] = ['knight', 'witch', 'tank', 'thief'];
+
+function normalizeClassLoadout(
+  raw: Partial<ClassLoadout> | undefined,
+  cls: BodyClass,
+  ownedWeapons: Record<string, number>,
+  ownedArmors: Record<string, number>,
+  ownedSpecials: Record<string, number>
+): ClassLoadout {
+  let equippedArmorId = raw?.equippedArmorId || '';
+  const armor = equippedArmorId ? getArmorById(equippedArmorId) : null;
+  if (!armor || !ownedArmors[equippedArmorId] || armor.bodyClass !== cls) {
+    const fallback = ARMOR_CATALOG.find((a) => a.bodyClass === cls && ownedArmors[a.id]);
+    equippedArmorId = fallback
+      ? fallback.id
+      : ARMOR_CATALOG.find((a) => a.bodyClass === cls)!.id;
+  }
+
+  const rawWeapons = Array.isArray(raw?.equippedWeaponIds) ? raw!.equippedWeaponIds : [];
+  const equippedWeaponIds = rawWeapons.filter((id) => {
+    if (!ownedWeapons[id]) return false;
+    const w = getWeaponById(id);
+    return canClassEquipWeapon(w, cls);
+  });
+  if (equippedWeaponIds.length === 0) {
+    const fallbackW = WEAPON_CATALOG.find((w) => canClassEquipWeapon(w, cls) && ownedWeapons[w.id]);
+    equippedWeaponIds.push(fallbackW ? fallbackW.id : 'handgun');
+  }
+
+  let equippedSpecialId: string | null = raw?.equippedSpecialId ?? null;
+  if (equippedSpecialId) {
+    const sp = getSpecialById(equippedSpecialId);
+    if (!sp || !ownedSpecials[equippedSpecialId] || !sp.allowedClasses.includes(cls)) {
+      equippedSpecialId = null;
+    }
+  }
+
+  return {
+    equippedArmorId,
+    equippedWeaponIds,
+    equippedSpecialId,
+  };
+}
 
 export function createDefaultProfile(): PlayerProfile {
   const ownedWeapons: Record<string, number> = {};
@@ -26,11 +70,25 @@ export function createDefaultProfile(): PlayerProfile {
     if (s.unlockedByDefault) ownedSpecials[s.id] = 1;
   }
 
+  const classLoadouts: Record<BodyClass, ClassLoadout> = {} as Record<BodyClass, ClassLoadout>;
+  for (const cls of ALL_BODY_CLASSES) {
+    classLoadouts[cls] = normalizeClassLoadout(
+      cls === 'knight'
+        ? { equippedArmorId: 'knight_mail', equippedWeaponIds: ['handgun'], equippedSpecialId: 'sp_medkit' }
+        : undefined,
+      cls,
+      ownedWeapons,
+      ownedArmors,
+      ownedSpecials
+    );
+  }
+
   return {
     bodyClass: 'knight',
-    equippedArmorId: 'knight_mail',
-    equippedWeaponIds: ['handgun'],
-    equippedSpecialId: 'sp_medkit',
+    equippedArmorId: classLoadouts.knight.equippedArmorId,
+    equippedWeaponIds: [...classLoadouts.knight.equippedWeaponIds],
+    equippedSpecialId: classLoadouts.knight.equippedSpecialId,
+    classLoadouts,
     ownedWeapons,
     ownedArmors,
     ownedSpecials,
@@ -55,40 +113,43 @@ export function normalizeProfile(raw?: Partial<PlayerProfile> | null): PlayerPro
   const ownedArmors = { ...base.ownedArmors, ...(raw.ownedArmors || {}) };
   const ownedSpecials = { ...base.ownedSpecials, ...(raw.ownedSpecials || {}) };
 
-  // Ensure starter armor matching class
-  let equippedArmorId = raw.equippedArmorId || base.equippedArmorId;
-  const armor = getArmorById(equippedArmorId);
-  if (!ownedArmors[equippedArmorId] || armor.bodyClass !== bodyClass) {
-    const fallback = ARMOR_CATALOG.find((a) => a.bodyClass === bodyClass && ownedArmors[a.id]);
-    equippedArmorId = fallback ? fallback.id : ARMOR_CATALOG.find((a) => a.bodyClass === bodyClass)!.id;
-  }
+  const activeLoadout = normalizeClassLoadout(
+    {
+      equippedArmorId: raw.equippedArmorId ?? base.equippedArmorId,
+      equippedWeaponIds: Array.isArray(raw.equippedWeaponIds) ? raw.equippedWeaponIds : ['handgun'],
+      equippedSpecialId: raw.equippedSpecialId ?? null,
+    },
+    bodyClass,
+    ownedWeapons,
+    ownedArmors,
+    ownedSpecials
+  );
 
-  // Filter equipped weapons by ownership & class restriction (unlimited slots, duplicates allowed!)
-  const rawWeapons = Array.isArray(raw.equippedWeaponIds) ? raw.equippedWeaponIds : ['handgun'];
-  const equippedWeaponIds = rawWeapons.filter((id) => {
-    if (!ownedWeapons[id]) return false;
-    const w = getWeaponById(id);
-    return canClassEquipWeapon(w, bodyClass);
-  });
-  if (equippedWeaponIds.length === 0) {
-    const fallbackW = WEAPON_CATALOG.find((w) => canClassEquipWeapon(w, bodyClass) && ownedWeapons[w.id]);
-    equippedWeaponIds.push(fallbackW ? fallbackW.id : 'handgun');
-  }
-
-  // Filter special gear by ownership & class restriction
-  let equippedSpecialId: string | null = raw.equippedSpecialId ?? null;
-  if (equippedSpecialId) {
-    const sp = getSpecialById(equippedSpecialId);
-    if (!sp || !ownedSpecials[equippedSpecialId] || !sp.allowedClasses.includes(bodyClass)) {
-      equippedSpecialId = null;
+  const classLoadouts: Record<BodyClass, ClassLoadout> = {} as Record<BodyClass, ClassLoadout>;
+  for (const cls of ALL_BODY_CLASSES) {
+    if (cls === bodyClass) {
+      classLoadouts[cls] = {
+        equippedArmorId: activeLoadout.equippedArmorId,
+        equippedWeaponIds: [...activeLoadout.equippedWeaponIds],
+        equippedSpecialId: activeLoadout.equippedSpecialId,
+      };
+    } else {
+      classLoadouts[cls] = normalizeClassLoadout(
+        raw.classLoadouts?.[cls],
+        cls,
+        ownedWeapons,
+        ownedArmors,
+        ownedSpecials
+      );
     }
   }
 
   return {
     bodyClass,
-    equippedArmorId,
-    equippedWeaponIds,
-    equippedSpecialId,
+    equippedArmorId: activeLoadout.equippedArmorId,
+    equippedWeaponIds: activeLoadout.equippedWeaponIds,
+    equippedSpecialId: activeLoadout.equippedSpecialId,
+    classLoadouts,
     ownedWeapons,
     ownedArmors,
     ownedSpecials,
@@ -159,37 +220,45 @@ export function recordStageScore(
 }
 
 export function switchProfileBodyClass(profile: PlayerProfile, nextClass: BodyClass): PlayerProfile {
-  const nextArmor =
-    ARMOR_CATALOG.find((a) => a.bodyClass === nextClass && profile.ownedArmors[a.id]) ||
-    ARMOR_CATALOG.find((a) => a.bodyClass === nextClass)!;
-
-  const validWeapons = profile.equippedWeaponIds.filter((id) =>
-    canClassEquipWeapon(getWeaponById(id), nextClass)
+  if (profile.bodyClass === nextClass) {
+    return normalizeProfile(profile);
+  }
+  const savedCurrent = normalizeClassLoadout(
+    {
+      equippedArmorId: profile.equippedArmorId,
+      equippedWeaponIds: profile.equippedWeaponIds,
+      equippedSpecialId: profile.equippedSpecialId,
+    },
+    profile.bodyClass,
+    profile.ownedWeapons,
+    profile.ownedArmors,
+    profile.ownedSpecials
   );
-  if (validWeapons.length === 0) {
-    const starter = WEAPON_CATALOG.find(
-      (w) => canClassEquipWeapon(w, nextClass) && profile.ownedWeapons[w.id]
-    );
-    validWeapons.push(starter ? starter.id : 'handgun');
-  }
+  const nextLoadout = normalizeClassLoadout(
+    profile.classLoadouts?.[nextClass],
+    nextClass,
+    profile.ownedWeapons,
+    profile.ownedArmors,
+    profile.ownedSpecials
+  );
 
-  let nextSpecial = profile.equippedSpecialId;
-  if (nextSpecial) {
-    const sp = getSpecialById(nextSpecial);
-    if (!sp || !sp.allowedClasses.includes(nextClass)) {
-      const alt = SPECIAL_CATALOG.find(
-        (s) => s.allowedClasses.includes(nextClass) && profile.ownedSpecials[s.id]
-      );
-      nextSpecial = alt ? alt.id : null;
-    }
-  }
+  const classLoadouts: Partial<Record<BodyClass, ClassLoadout>> = {
+    ...(profile.classLoadouts || {}),
+    [profile.bodyClass]: savedCurrent,
+    [nextClass]: {
+      equippedArmorId: nextLoadout.equippedArmorId,
+      equippedWeaponIds: [...nextLoadout.equippedWeaponIds],
+      equippedSpecialId: nextLoadout.equippedSpecialId,
+    },
+  };
 
   return {
     ...profile,
     bodyClass: nextClass,
-    equippedArmorId: nextArmor.id,
-    equippedWeaponIds: validWeapons,
-    equippedSpecialId: nextSpecial,
+    equippedArmorId: nextLoadout.equippedArmorId,
+    equippedWeaponIds: [...nextLoadout.equippedWeaponIds],
+    equippedSpecialId: nextLoadout.equippedSpecialId,
+    classLoadouts,
   };
 }
 
@@ -211,12 +280,15 @@ export function computeWeightStats(profile: PlayerProfile): ProfileWeightStats {
     const sp = getSpecialById(profile.equippedSpecialId);
     if (sp) totalWeight += sp.weight;
   }
-  const excess = Math.max(0, totalWeight - weightLimit);
+  const roundedTotal = Number(totalWeight.toFixed(1));
+  const excess = Math.max(0, roundedTotal - weightLimit);
   const overweightRatio = weightLimit > 0 ? excess / weightLimit : 0;
-  // Exceeding weight reduces movement speed proportionally to the excess ratio
-  const speedMultiplierFromWeight = Math.max(0.35, 1 - overweightRatio);
+  // Exceeding weight by any amount immediately applies a -30% speed penalty,
+  // then continues reducing proportionally to the excess ratio (floored at 0.35).
+  const speedMultiplierFromWeight =
+    excess > 1e-6 ? Math.max(0.35, 0.7 - overweightRatio) : 1;
   return {
-    totalWeight: Number(totalWeight.toFixed(1)),
+    totalWeight: roundedTotal,
     weightLimit,
     overweightRatio,
     speedMultiplierFromWeight,

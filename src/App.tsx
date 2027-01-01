@@ -1090,6 +1090,38 @@ export default function App() {
             </div>
           )}
 
+          {/* Full resident dialogue / death last-words subtitle (non-blocking) */}
+          {hud.phase === 'PLAYING' && hud.activeNpcLine && (
+            <div
+              className={`pointer-events-none absolute bottom-3 left-1/2 z-20 w-[min(92vw,34rem)] -translate-x-1/2 rounded-md border px-3.5 py-2 shadow-md backdrop-blur-[1px] ${
+                hud.activeNpcLine.isDeath
+                  ? 'border-red-400 bg-red-950/92 text-red-50'
+                  : hud.activeNpcLine.bonusPoints
+                  ? 'border-amber-400 bg-amber-50/95 text-slate-900'
+                  : 'border-slate-300 bg-white/94 text-slate-900'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-semibold">
+                <span className={hud.activeNpcLine.isDeath ? 'text-red-200' : 'text-slate-600'}>
+                  {hud.activeNpcLine.label}
+                  {hud.activeNpcLine.isDeath && (
+                    <span className="ml-1.5 rounded bg-red-700 px-1.5 py-0.5 font-mono text-[9px] text-white">
+                      死亡 -600pt
+                    </span>
+                  )}
+                  {hud.activeNpcLine.justCollected && hud.activeNpcLine.bonusPoints && (
+                    <span className="ml-1.5 rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[9px] text-slate-950">
+                      +{hud.activeNpcLine.bonusPoints}pt
+                    </span>
+                  )}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs leading-relaxed">
+                「{hud.activeNpcLine.text}」
+              </p>
+            </div>
+          )}
+
           {/* Subtle non-blocking Operator Callout strip (no bright green frame blocking gameplay) */}
           {hud.phase === 'PLAYING' && hud.operatorCallout && (
             <div
@@ -1630,6 +1662,16 @@ export default function App() {
                         <span>発見回数 ({missionResult.score.alertsTriggered}回)</span>
                         <span className="text-rose-700">-{missionResult.score.alertPenalty}</span>
                       </div>
+                      {(missionResult.score.npcKills || 0) > 0 && (
+                        <div className="flex justify-between col-span-2 rounded bg-red-50 px-2 py-0.5 border border-red-200">
+                          <span className="font-semibold text-red-900">
+                            住民殺害 ({missionResult.score.npcKills}人)
+                          </span>
+                          <span className="text-red-700 font-bold">
+                            -{missionResult.score.npcKillPenalty || 0}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

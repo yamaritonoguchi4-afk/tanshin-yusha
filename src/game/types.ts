@@ -33,6 +33,7 @@ export type WeaponArchetypeId =
   | 'homing_missile'
   | 'shuriken'
   | 'wire'
+  | 'wire_orange'
   | 'hammer'
   | 'laser';
 
@@ -175,6 +176,8 @@ export type StagePhaseKind =
   | 'assault_timed_wave'
   | 'boss_duel';
 
+export type NpcPersona = 'female' | 'male' | 'child' | 'elder';
+
 export interface NpcUnit {
   id: number;
   x: number;
@@ -187,9 +190,13 @@ export interface NpcUnit {
   label: string;
   emotion: string;
   line: string;
+  deathLine?: string;
+  persona?: NpcPersona;
   spoken: boolean;
   bonusPoints?: number;
   collected?: boolean;
+  alive?: boolean;
+  deathFlash?: number;
 }
 
 export interface DataServerObjective {
@@ -236,6 +243,8 @@ export interface ScoreBreakdown {
   dialogueBonus?: number;
   dialoguesCollected?: number;
   dialogueTotal?: number;
+  npcKills?: number;
+  npcKillPenalty?: number;
   achievedAt: string;
 }
 
@@ -505,11 +514,19 @@ export const DEFAULT_TOUCH_CONFIG: TouchControlConfig = {
   subBtnOffsetY: 0,
 };
 
+export interface ClassLoadout {
+  equippedArmorId: string;
+  equippedWeaponIds: string[];
+  equippedSpecialId: string | null;
+}
+
 export interface PlayerProfile {
   bodyClass: BodyClass;
   equippedArmorId: string;
-  equippedWeaponIds: string[]; // up to 3 slots
+  equippedWeaponIds: string[]; // up to 3 slots (unlimited weight-based)
   equippedSpecialId: string | null;
+  /** Remembered loadout per class so switching bodyClass restores that class's valid gear. */
+  classLoadouts?: Partial<Record<BodyClass, ClassLoadout>>;
   ownedWeapons: Record<string, number>; // itemId -> total collected count (1 = unlocked, 100 = +1%)
   ownedArmors: Record<string, number>;
   ownedSpecials: Record<string, number>;
@@ -648,7 +665,7 @@ export interface HudSnapshot {
   defenseRemainingSec?: number;
   defensePlayerTooFar?: boolean;
   defenseTouchingCount?: number;
-  activeNpcLine?: { label: string; text: string; bonusPoints?: number; justCollected?: boolean } | null;
+  activeNpcLine?: { label: string; text: string; bonusPoints?: number; justCollected?: boolean; isDeath?: boolean } | null;
   dialoguesCollected?: number;
   dialogueTotal?: number;
   missionElapsedSec?: number;

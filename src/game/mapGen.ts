@@ -1,4 +1,6 @@
 import { getCustomMap, getEnemyOverrides } from './editorStore';
+import { getStageLoreNpcs } from './npcLore';
+import { inferNpcPersona } from './npcLore/persona';
 import { getRegionForStage, getRegionNpcLines } from './regions';
 import {
   BOSS_CELL,
@@ -927,6 +929,11 @@ export function generateAntNestWorld(
           bonusPoints: 1000,
         },
       ];
+      const bonusDeathLines = [
+        'せっかく……話せたのに……',
+        'その情報……頼んだぞ……',
+        '俺たちの声を……消さないでくれ……',
+      ];
       bonusNpcOffsets.forEach((pos, idx) => {
         const line = npcLines[idx % npcLines.length];
         const nx = Math.max(3.5, Math.min(MAP_SIZE - 3.5, pos.x));
@@ -943,11 +950,54 @@ export function generateAntNestWorld(
           label: line.label,
           emotion: line.emotion,
           line: line.text,
+          deathLine: bonusDeathLines[idx % bonusDeathLines.length],
+          persona: inferNpcPersona(line.label, line.text),
           spoken: false,
           bonusPoints: pos.bonusPoints,
           collected: false,
+          alive: true,
         });
       });
+
+      // 30 region- and stage-specific lore NPCs placed along the diagonal route so the player passes ~30 residents on the way to the goal
+      const loreEntries = getStageLoreNpcs(stageId);
+      const dxRoute = layout.dataServerX - layout.startX;
+      const dyRoute = layout.dataServerY - layout.startY;
+      const routeLen = Math.max(1, Math.hypot(dxRoute, dyRoute));
+      const perpX = -dyRoute / routeLen;
+      const perpY = dxRoute / routeLen;
+      const count = loreEntries.length;
+      for (let i = 0; i < count; i++) {
+        const entry = loreEntries[i];
+        const t = 0.06 + (0.88 * i) / Math.max(1, count - 1);
+        const cx = layout.startX + dxRoute * t;
+        const cy = layout.startY + dyRoute * t;
+        const side = i % 2 === 0 ? 1 : -1;
+        const offset = 1.4 + rng() * 2.1;
+        let nx = Math.max(3.5, Math.min(MAP_SIZE - 3.5, cx + perpX * side * offset));
+        let ny = Math.max(3.5, Math.min(MAP_SIZE - 3.5, cy + perpY * side * offset));
+        if (getWall(Math.floor(nx), Math.floor(ny)) !== 0) {
+          nx = Math.max(3.5, Math.min(MAP_SIZE - 3.5, cx));
+          ny = Math.max(3.5, Math.min(MAP_SIZE - 3.5, cy));
+        }
+        npcs.push({
+          id: 9200 + i,
+          x: nx,
+          y: ny,
+          homeX: nx,
+          homeY: ny,
+          wanderAngle: rng() * Math.PI * 2,
+          wanderTimer: 1.0 + rng() * 2.4,
+          walkPhase: rng() * Math.PI * 2,
+          label: entry.label,
+          emotion: entry.emotion,
+          line: entry.line,
+          deathLine: entry.deathLine,
+          persona: inferNpcPersona(entry.label, entry.line),
+          spoken: false,
+          alive: true,
+        });
+      }
     } else if (layout.phaseKind === 'defense') {
       dataServer = {
         x: layout.dataServerX + 0.5,
@@ -983,7 +1033,10 @@ export function generateAntNestWorld(
           label: line.label,
           emotion: line.emotion,
           line: line.text,
+          deathLine: '巻き込まないでくれ……',
+          persona: inferNpcPersona(line.label, line.text),
           spoken: false,
+          alive: true,
         });
       });
     }
@@ -1047,7 +1100,7 @@ export function generateAntNestWorld(
       layout.phaseKind === 'intel'
         ? ['normal', 'normal', 'gun', 'sword']
         : layout.phaseKind === 'defense'
-        ? ['normal', 'gun', 'gun', 'sword', 'shield']
+        ? ['normal', 'sword', 'shield']
         : ['normal', 'normal', 'gun', 'sword', 'shield'];
 
     const airChance = region.hasAirThreat ? 0.18 : 0.0;
@@ -1220,11 +1273,14 @@ export function generateWorldFromCustomMap(
     wallCount++;
   }
 
+  const customPhase = getStagePhaseKindForId(custom.stageId);
   for (const ent of custom.entities) {
+    if (customPhase === 'defense' && (ent.role === 'gun' || ent.homeLayer === 'air')) {
+      continue;
+    }
     enemies.push(makeEnemy(ent.role, ent.homeLayer, ent.x, ent.y, ent.angle));
   }
 
-  const customPhase = getStagePhaseKindForId(custom.stageId);
   const customStartX = customPhase === 'defense' ? 62 : custom.startX;
   const customStartY = customPhase === 'defense' ? 60 : custom.startY;
   const customDataServer: DataServerObjective | null =
