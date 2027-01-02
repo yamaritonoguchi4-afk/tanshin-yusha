@@ -314,6 +314,9 @@ export const GuideKnowledgePanel: React.FC<GuideKnowledgePanelProps> = ({
                     <li>
                       MPを使い切ると全快するまでMP消費不可。残量50%未満で武器が黄色、20%未満（または枯渇中）で赤色に変化。
                     </li>
+                    <li>
+                      永続HP+補正はナイト・シーフと比較して半分（切り上げ）で適用されます。
+                    </li>
                   </ul>
                 </div>
 

@@ -20,7 +20,7 @@ import {
   setWeaponOverride,
 } from '../game/editorStore';
 import type { ArmorDef, BodyClass, ChargeEffectType, TestRangeConfig, WeaponArchetypeId, WeaponDef } from '../game/types';
-import { computeWeapon30sDps } from '../game/weaponStats';
+import { computeWeapon30sDps, WITCH_MAX_MP } from '../game/weaponStats';
 import { DpsTestLab } from './DpsTestLab';
 import { WeaponIconSvg } from './WeaponIconSvg';
 
@@ -442,7 +442,7 @@ export function WeaponEditor({ onEquipAndTest, onLaunchTestRange, onChanged }: W
                     </div>
                     {selectedWeapon.mpCost > 0 && (
                       <div className="text-[10px] font-semibold text-fuchsia-800">
-                        消費MP効率: {selDps.damagePerMp} dmg/MP（500MP最大 {selDps.maxMpPoolDamage} dmg）
+                        消費MP効率: {selDps.damagePerMp} dmg/MP（{WITCH_MAX_MP}MP最大 {selDps.maxMpPoolDamage} dmg）
                       </div>
                     )}
                   </div>

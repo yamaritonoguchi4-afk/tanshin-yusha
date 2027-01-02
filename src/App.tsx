@@ -1828,13 +1828,6 @@ export default function App() {
             onUpdateProfile={handleUpdateProfile}
             onUpdateConfig={handleUpdateConfig}
             onStartMission={handleStartMission}
-            onOpenSaveExport={() => {
-              if (engineRef.current) {
-                void performEncryptedSave(engineRef.current.getSavePayload(), '拠点セーブ');
-              }
-              handleOpenMenu('crypto');
-            }}
-            onOpenSaveImport={() => handleOpenMenu('crypto')}
             onOpenCreatorMenu={() => handleOpenMenu('checks')}
             onOpenMenu={() => handleOpenMenu('params')}
             onReturnToTitle={handleReturnToTitle}

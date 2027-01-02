@@ -1,12 +1,13 @@
+import { WITCH_FLIGHT_CONFIG } from './classRules';
 import type { AmmoElement, EnemyRole, Layer } from './types';
 import type { WeaponDef } from './weaponGenerator';
 
 export interface DpsCalcOptions {
   /** Window duration in seconds (default: 30s) */
   durationSec?: number;
-  /** Starting / max MP pool for MP weapons (default: 500 for Witch) */
+  /** Starting / max MP pool for MP weapons (default: WITCH_FLIGHT_CONFIG.maxMp) */
   maxMp?: number;
-  /** MP regeneration per second (default: 500/15 ≈ 33.33) */
+  /** MP regeneration per second (default: WITCH_FLIGHT_CONFIG.regenPerSec) */
   mpRegenPerSec?: number;
   /** Armor + research multiplier (default: 1.0) */
   damageMultiplier?: number;
@@ -36,8 +37,8 @@ export interface WeaponDpsResult {
 }
 
 export const DEFAULT_DPS_WINDOW_SEC = 30;
-export const WITCH_MAX_MP = 500;
-export const WITCH_MP_REGEN_PER_SEC = 500 / 15;
+export const WITCH_MAX_MP = WITCH_FLIGHT_CONFIG.maxMp;
+export const WITCH_MP_REGEN_PER_SEC = WITCH_FLIGHT_CONFIG.regenPerSec;
 
 /**
  * Simulates uncharged sustained firing over a fixed window (default 30 seconds),

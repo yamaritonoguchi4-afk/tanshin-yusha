@@ -295,14 +295,26 @@ export function computeWeightStats(profile: PlayerProfile): ProfileWeightStats {
   };
 }
 
+export function getEffectivePermanentHpBonus(bodyClass: BodyClass, rawBonus: number): number {
+  const clean = Math.max(0, Math.round(rawBonus || 0));
+  if (bodyClass === 'witch') {
+    return Math.ceil(clean / 2);
+  }
+  return clean;
+}
+
 export function computeMaxHpFromProfile(profile: PlayerProfile): number {
   const armor = getArmorById(profile.equippedArmorId);
   const baseClassHp = profile.bodyClass === 'tank' ? 100 : profile.bodyClass === 'knight' ? 100 : 90;
   const mult = profile.bodyClass === 'tank' ? 2 : 1;
+  const effectivePermHp = getEffectivePermanentHpBonus(
+    profile.bodyClass,
+    profile.permanentMaxHpBonus
+  );
   const spBonusPct = profile.equippedSpecialId
     ? getResearchBonusPct(profile.ownedSpecials[profile.equippedSpecialId] || 0)
     : 0;
-  const raw = (baseClassHp + armor.hpBonus + profile.permanentMaxHpBonus) * mult;
+  const raw = (baseClassHp + armor.hpBonus + effectivePermHp) * mult;
   return Math.max(1, Math.round(raw * (1 + spBonusPct / 100)));
 }
 
