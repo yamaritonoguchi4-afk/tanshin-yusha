@@ -302,6 +302,29 @@ export function drawWeaponIcon(
       ctx.arc(s * 0.65, 0, s * 0.1, 0, Math.PI * 2);
       ctx.fill();
       break;
+
+    case 'magic_wings':
+      ctx.fillStyle = '#a21caf';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.15, 0);
+      ctx.lineTo(-s * 0.55, -s * 0.62);
+      ctx.lineTo(s * 0.35, -s * 0.26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.15, 0);
+      ctx.lineTo(-s * 0.55, s * 0.62);
+      ctx.lineTo(s * 0.35, s * 0.26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f5d0fe';
+      ctx.beginPath();
+      ctx.moveTo(s * 0.05, 0);
+      ctx.lineTo(s * 0.68, -s * 0.22);
+      ctx.lineTo(s * 0.68, s * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      break;
   }
 
   ctx.restore();

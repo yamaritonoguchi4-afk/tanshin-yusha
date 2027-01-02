@@ -32,10 +32,10 @@ export interface RegionDef {
 export const REGION_DEFS: RegionDef[] = [
   {
     id: 1,
-    name: '第1自治区：沖縄（友愛のAI）',
-    themeLabel: '友愛のAI',
-    aiTitle: '友愛の統治AI',
-    governanceSummary: '優しさと共感で人間を包み、「助け合い・選んであげる」形で意思を穏やかに集める自治区（チュートリアル区間）。',
+    name: '第1自治区：沖縄',
+    themeLabel: '沖縄',
+    aiTitle: '沖縄中枢AI',
+    governanceSummary: '海辺の静かな自治区。表面上は穏やかで整った暮らしが保たれているが、その実態は謎に包まれている。',
     musicConcept: '温かく少し切ない南国風の揺らぎと、整いすぎた透明感。',
     startStage: 1,
     endStage: 10,
@@ -44,7 +44,7 @@ export const REGION_DEFS: RegionDef[] = [
     hasAirThreat: true,
     isClosedSpace: false,
     burrowDensity: 'mid',
-    terrainNote: '優しさに包まれた海辺の自治区。潜入・防衛・強襲・ボス戦の基礎を学ぶチュートリアル区間（#10ボスが後のOS AI枠）。',
+    terrainNote: '潮風と穏やかな陽射しが残る海辺の自治区。だが、整いすぎた街並みの奥には確かな監視の気配が漂っている。',
     palette: {
       floor: '#e6eee9',
       floorAlt: '#dce7e0',
@@ -423,7 +423,7 @@ export function getStagePhaseInfo(stageId: number): {
       stageId === 100
         ? '東京・究極共生AIとの最終決戦。全部位破壊と弱点集中攻撃で撃破せよ。'
         : stageId === 10
-        ? '沖縄・友愛のAIとのチュートリアル最終戦。撃破後、OS AI枠として合流する。'
+        ? '沖縄自治区の最深部で待ち受ける中枢機との決戦。静かな街を統べる正体を確かめろ。'
         : '自治区を統べるエリアボスとの一騎打ち。部位破壊と弱点核への射撃・弾幕回避が必須。',
     recommended: '高威力・長射程・青/黒/黄の3属性または無属性レーザー',
   };
@@ -487,7 +487,7 @@ export function createOperatorCallout(
   return {
     id,
     speaker,
-    speakerLabel: speaker === 'human' ? '人間オペレーター' : '友愛のAI（OS枠・TBD）',
+    speakerLabel: speaker === 'human' ? '人間オペレーター' : '同行AI',
     tag,
     text,
     life: durationSec,

@@ -60,9 +60,9 @@ export const BGM_50_TRACKS: BgmTrackDef[] = [
   // =========================================================================
   {
     id: 'bgm_1_1',
-    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄（友愛のAI）',
+    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄',
     slot: 1, slotKind: 'intel', roleLabel: '1〜2話：潜入・コンセプト',
-    title: '珊瑚と友愛の風', mood: '温かく透明感のある琉球風の揺らぎ', keyLabel: 'C Major（琉球）',
+    title: '珊瑚と海辺の風', mood: '温かく透明感のある琉球風の揺らぎ', keyLabel: 'C Major（琉球）',
     bpm: 96, rootMidi: 48, scale: 'ryukyu', isMajor: true, style: 'island',
     chords: [0, 3, 4, 0],
     melody: [
@@ -76,7 +76,7 @@ export const BGM_50_TRACKS: BgmTrackDef[] = [
   },
   {
     id: 'bgm_1_2',
-    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄（友愛のAI）',
+    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄',
     slot: 2, slotKind: 'defense', roleLabel: '3話：防衛戦',
     title: '優しき防波堤', mood: '穏やかさを保ちつつ踏みとどまる防衛の鼓動', keyLabel: 'A Minor',
     bpm: 112, rootMidi: 45, scale: 'minor', isMajor: false, style: 'island',
@@ -92,7 +92,7 @@ export const BGM_50_TRACKS: BgmTrackDef[] = [
   },
   {
     id: 'bgm_1_3',
-    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄（友愛のAI）',
+    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄',
     slot: 3, slotKind: 'approach', roleLabel: '4〜5話：拠点接近（高揚）',
     title: '潮風の前進', mood: '海風を受けて前へ進む明るい高揚メロディ', keyLabel: 'G Major（琉球）',
     bpm: 124, rootMidi: 55, scale: 'ryukyu', isMajor: true, style: 'island',
@@ -108,7 +108,7 @@ export const BGM_50_TRACKS: BgmTrackDef[] = [
   },
   {
     id: 'bgm_1_4',
-    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄（友愛のAI）',
+    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄',
     slot: 4, slotKind: 'assault', roleLabel: '6〜9話：強襲（高速）',
     title: '蒼海突破', mood: '太陽の下を駆け抜ける爽快で熱い突破曲', keyLabel: 'F Major',
     bpm: 142, rootMidi: 53, scale: 'major', isMajor: true, style: 'island',
@@ -124,9 +124,9 @@ export const BGM_50_TRACKS: BgmTrackDef[] = [
   },
   {
     id: 'bgm_1_5',
-    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄（友愛のAI）',
+    districtId: 1, districtIndex: 0, districtName: '第1自治区：沖縄',
     slot: 5, slotKind: 'boss', roleLabel: '10話：ボス決戦（壮大）',
-    title: '友愛の檻、開く刻', mood: '切なさと気高さが溶け合う壮大な決戦歌', keyLabel: 'C Major',
+    title: '静寂の檻、開く刻', mood: '切なさと気高さが溶け合う壮大な決戦歌', keyLabel: 'C Major',
     bpm: 124, rootMidi: 48, scale: 'major', isMajor: true, style: 'island',
     chords: [0, 4, 5, 3],
     melody: [

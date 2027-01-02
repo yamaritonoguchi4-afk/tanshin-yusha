@@ -8,6 +8,7 @@ import {
   WEAPON_ARCHETYPE_LIST,
   WeaponDef,
 } from './weaponGenerator';
+import { ARCHETYPE_ALLOWED_CLASSES, THIEF_DASH_CONFIG, WITCH_FLIGHT_CONFIG } from './classRules';
 import type { AmmoElement, BodyClass, EnemyTier, WeaponCategory } from './types';
 
 export type { ArmorDef, WeaponDef };
@@ -59,14 +60,14 @@ export const BODY_CLASS_BASE: Record<
     hpMult: 1,
     baseMaxHp: 90,
     baseSpeedMult: 1.0,
-    maxMp: 500,
-    mpRegenPerSec: 500 / 15, // 15秒で全回復
-    flightMpPerSec: 500 / 5, // MP500で約5秒飛翔
+    maxMp: WITCH_FLIGHT_CONFIG.maxMp,
+    mpRegenPerSec: WITCH_FLIGHT_CONFIG.regenPerSec,
+    flightMpPerSec: WITCH_FLIGHT_CONFIG.drainPerSec,
     maxStamina: 0,
     staminaRegenPerSec: 0,
     dashStaminaPerSec: 0,
     dashSpeedMult: 1.0,
-    summary: '重量10・MP500(15秒全回復)・飛翔5秒・遠距離耐性や飛翔補正の防具が多い',
+    summary: '重量10・MP600(6秒全回復)・魔法溜め飛翔最大6秒(前後0.5秒ずつ地上判定・最大2倍速)・黒壁上に待機可',
   },
   tank: {
     label: 'タンク',
@@ -81,22 +82,22 @@ export const BODY_CLASS_BASE: Record<
     staminaRegenPerSec: 0,
     dashStaminaPerSec: 0,
     dashSpeedMult: 1.0,
-    summary: 'HP2倍・低速・重量25・正面ダメージ軽減の防具や専用重火器あり',
+    summary: 'HP2倍・低速・重量25・盾専用・正面ダメージ軽減の防具や専用重火器あり',
   },
   thief: {
     label: 'シーフ',
-    weightLimit: 10,
+    weightLimit: 12,
     hpMult: 1,
     baseMaxHp: 90,
     baseSpeedMult: 1.08,
     maxMp: 0,
     mpRegenPerSec: 0,
     flightMpPerSec: 0,
-    maxStamina: 100,
-    staminaRegenPerSec: 100 / 5, // 5秒で全回復
-    dashStaminaPerSec: 100 / 3, // スタミナ100で約3秒ダッシュ
-    dashSpeedMult: 1.3, // ダッシュ時+30%
-    summary: '重量10・スタミナ100(5秒全回復)・ダッシュ3秒(+30%速)・回避補正あり',
+    maxStamina: THIEF_DASH_CONFIG.maxStamina,
+    staminaRegenPerSec: THIEF_DASH_CONFIG.regenPerSec,
+    dashStaminaPerSec: THIEF_DASH_CONFIG.maxStamina / THIEF_DASH_CONFIG.defaultNonExclusiveDashSec,
+    dashSpeedMult: THIEF_DASH_CONFIG.dashSpeedMult,
+    summary: '重量12・ST100(2秒全回復)・溜め時ダッシュ(+30%速・通常2秒／専用装備やスナイパーは武器準拠)',
   },
 };
 
@@ -140,7 +141,7 @@ export interface StageDef {
   seed: number;
 }
 
-// 630 futuristic AI-dropped weapons (21 archetypes × 5 variants × 6 tiers)
+// 660 futuristic AI-dropped weapons (22 archetypes × 5 variants × 6 tiers)
 export const WEAPON_CATALOG: WeaponDef[] = GENERATED_WEAPONS;
 
 // 120 futuristic armors (4 classes × 5 variants × 6 tiers)
@@ -187,22 +188,13 @@ export const STAGE_CATALOG: StageDef[] = Array.from({ length: 100 }, (_, i) => {
   return {
     id,
     name: `${regionNames[regionIdx - 1]} ${id}話`,
-    subtitle: `${phaseLabel} · ドロップ Lv.${id} (${dropInfo.tierName})`,
+    subtitle: phaseLabel,
     implemented: true,
     recommendedMult: Math.max(1, Math.round(dropInfo.enemyMultiplier)),
     dropLevel: id,
     seed: 20261227 + id * 97,
   };
 });
-
-const ARCHETYPE_ALLOWED_CLASSES: Partial<Record<string, BodyClass[]>> = {
-  mine: ['thief'],
-  wire: ['thief'],
-  wire_orange: ['thief'],
-  knife: ['thief'],
-  shield: ['tank'],
-  shuriken: ['knight', 'thief'],
-};
 
 function normalizeWeaponClassRestriction(w: WeaponDef): WeaponDef {
   if (w.mpCost > 0) {
@@ -220,7 +212,7 @@ function normalizeWeaponClassRestriction(w: WeaponDef): WeaponDef {
   return w;
 }
 
-/** Returns true if the given body class is allowed to equip the weapon (MP: Witch-only; mine/wire: Thief-only; shield: Tank-only; shuriken: Knight/Thief). */
+/** Returns true if the given body class is allowed to equip the weapon (MP/magic: Witch-only; mine/wire/knife: Thief-only; shield: Tank-only; shuriken/sniper: Knight/Thief). */
 export function canClassEquipWeapon(weapon: WeaponDef, bodyClass: BodyClass): boolean {
   if (weapon.mpCost > 0 && bodyClass !== 'witch') return false;
   const forced = ARCHETYPE_ALLOWED_CLASSES[weapon.archetype];

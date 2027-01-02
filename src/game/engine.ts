@@ -22,6 +22,21 @@ import {
   getStagePhaseInfo,
 } from './regions';
 import { drawWeaponIcon } from './weaponIcons';
+import { getShieldVariantSpec } from './weaponGenerator';
+import {
+  getThiefDashProfile,
+  getWitchWeaponWarningColor,
+  isMagicArchetype,
+  THIEF_DASH_CONFIG,
+  WITCH_FLIGHT_CONFIG,
+} from './classRules';
+import { computeMissionScoreBreakdown } from './engineCombat';
+import { cellKey, getElementColor, getEnemyVisualColor } from './engineUtils';
+import {
+  drawPixelSprite,
+  ENEMY_PIXEL_SPRITES,
+  PLAYER_PIXEL_SPRITES,
+} from './pixelSprites';
 import {
   computeMaxHpFromProfile,
   computeWeightStats,
@@ -77,69 +92,6 @@ import {
   WeaponSlotRuntimeHud,
 } from './types';
 
-function cellKey(gx: number, gy: number): number {
-  return gy * MAP_SIZE + gx;
-}
-
-function getEnemyVisualColor(enemy: Enemy): { fill: string; stroke: string; cone: string } {
-  if (enemy.homeLayer === 'air') {
-    return {
-      fill: '#2563eb',
-      stroke: '#1e3a8a',
-      cone: 'rgba(37, 99, 235, 0.14)',
-    };
-  }
-  if (enemy.homeLayer === 'underground') {
-    // Surfaced / chasing = YELLOW, burrowed / returning = BROWN
-    if (enemy.currentLayer === 'ground' && enemy.state !== 'return') {
-      return {
-        fill: '#eab308',
-        stroke: '#713f12',
-        cone: 'rgba(234, 179, 8, 0.20)',
-      };
-    }
-    return {
-      fill: '#78350f',
-      stroke: '#451a03',
-      cone: 'rgba(120, 53, 15, 0.18)',
-    };
-  }
-  // Ground = BLACK
-  if (enemy.role === 'boss') {
-    return {
-      fill: '#0f172a',
-      stroke: '#dc2626',
-      cone: 'rgba(220, 38, 38, 0.15)',
-    };
-  }
-  if (enemy.role === 'mid_boss') {
-    return {
-      fill: '#1e293b',
-      stroke: '#ea580c',
-      cone: 'rgba(234, 88, 12, 0.16)',
-    };
-  }
-  if (enemy.role === 'wall') {
-    return {
-      fill: '#334155',
-      stroke: '#0f172a',
-      cone: 'rgba(15, 23, 42, 0)',
-    };
-  }
-  return {
-    fill: '#111827',
-    stroke: '#030712',
-    cone: 'rgba(17, 24, 39, 0.13)',
-  };
-}
-
-function getElementColor(el: HitElement): string {
-  if (el === 'none') return '#c026d3';
-  if (el === 'blue') return '#2563eb';
-  if (el === 'black') return '#111827';
-  return '#ca8a04';
-}
-
 interface WireTrap {
   id: number;
   damage: number;
@@ -162,6 +114,11 @@ const WIRE_POINT_SPACING = 0.36;
 const WIRE_HIT_RADIUS = 0.24;
 const KNIFE_DASH_DIST = 2.0;
 const KNIFE_DASH_DURATION = 0.11;
+const SHIELD_BASH_DURATION = 0.09;
+const SHIELD_AGGRO_RANGE = 18.0;
+const SHIELD_MAX_CHARGE_HOLD_SEC = 10.0;
+const SHIELD_LONG_CHARGE_THRESHOLD_SEC = 3.0;
+const SHIELD_LONG_CHARGE_COOLDOWN_SEC = 1.0;
 
 function distPointToSegment(
   px: number,
@@ -335,6 +292,8 @@ export class GameEngine {
   private missionElapsedSec = 0;
   private shotsFired = 0;
   private damageTaken = 0;
+  private hitCount = 0;
+  private usedNonMeleeWeapon = false;
   private mpUsed = 0;
   private alertsTriggered = 0;
   private bossVolleyCount = 0;
@@ -364,6 +323,32 @@ export class GameEngine {
   private knifeDashElement: HitElement = 'black';
   private knifeDashRange = 1.65;
   private swordSwingDir: 1 | -1 = 1;
+
+  // Shield bash forward lunge state (max 1 tile based on charge ratio)
+  private shieldBashTimer = 0;
+  private shieldBashDirX = 0;
+  private shieldBashDirY = 0;
+  private shieldBashSpeed = 0;
+  private shieldBashHitIds = new Set<number>();
+  private shieldBashDamage = 0;
+  private shieldBashElement: HitElement = 'black';
+  private shieldBashWidth = 2.4;
+  private shieldBashDepth = 0.8;
+  private shieldBashKnockback = 18;
+  private shieldBashAngle = 0;
+  private shieldChargeHoldSec = 0;
+
+  // Witch charge-driven flight & low-wall perch state
+  private witchFlightPhase: 'ground' | 'takeoff' | 'airborne' | 'landing' = 'ground';
+  private witchFlightElapsed = 0;
+  private witchLandingTimer = 0;
+  private mpExhausted = false;
+  private onLowWallPerch = false;
+
+  // Thief charge-driven dash & stamina exhaustion state
+  private staminaExhausted = false;
+  private thiefDashHoldSec = 0;
+  private thiefDashMaxSec: number = THIEF_DASH_CONFIG.defaultNonExclusiveDashSec;
 
   // Verification stats
   private verification: VerificationStats = this.createEmptyVerification();
@@ -446,13 +431,13 @@ export class GameEngine {
     this.overchargeTimer = 0;
 
     if (this.profile.bodyClass === 'witch') {
-      this.player.maxMp = 500;
-      this.player.mp = 500;
+      this.player.maxMp = WITCH_FLIGHT_CONFIG.maxMp;
+      this.player.mp = WITCH_FLIGHT_CONFIG.maxMp;
       this.player.maxStamina = 0;
       this.player.stamina = 0;
     } else if (this.profile.bodyClass === 'thief') {
-      this.player.maxStamina = 100;
-      this.player.stamina = 100;
+      this.player.maxStamina = THIEF_DASH_CONFIG.maxStamina;
+      this.player.stamina = THIEF_DASH_CONFIG.maxStamina;
       this.player.maxMp = 0;
       this.player.mp = 0;
     } else {
@@ -463,6 +448,13 @@ export class GameEngine {
     }
     this.player.isFlying = false;
     this.player.isDashing = false;
+    this.witchFlightPhase = 'ground';
+    this.witchFlightElapsed = 0;
+    this.witchLandingTimer = 0;
+    this.mpExhausted = false;
+    this.onLowWallPerch = false;
+    this.staminaExhausted = false;
+    this.thiefDashHoldSec = 0;
   }
 
   private createEmptyVerification(): VerificationStats {
@@ -557,6 +549,7 @@ export class GameEngine {
     if (next !== 'PLAYING') {
       this.isCharging = false;
       this.chargeElapsed = 0;
+      this.shieldChargeHoldSec = 0;
       this.snipeMode = false;
       this.attackWasHeld = false;
     }
@@ -589,6 +582,7 @@ export class GameEngine {
     this.missionLoot = [];
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
     this.snipeMode = false;
     this.attackWasHeld = false;
     this.operatorQueue = [];
@@ -725,6 +719,7 @@ export class GameEngine {
     this.missionLoot = [];
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
     this.snipeMode = false;
     this.attackWasHeld = false;
     this.operatorQueue = [];
@@ -763,9 +758,12 @@ export class GameEngine {
     this.activeWireSlotIndex = -1;
     this.knifeDashTimer = 0;
     this.knifeDashHitIds.clear();
+    this.shieldBashTimer = 0;
+    this.shieldBashHitIds.clear();
     this.missionMaxHpPickups = 0;
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
     this.initLoadoutRuntime();
     const maxHp = computeMaxHpFromProfile(this.profile);
     this.player.maxHp = maxHp;
@@ -828,6 +826,8 @@ export class GameEngine {
     this.activeWireSlotIndex = -1;
     this.knifeDashTimer = 0;
     this.knifeDashHitIds.clear();
+    this.shieldBashTimer = 0;
+    this.shieldBashHitIds.clear();
     this.missionMaxHpPickups = 0;
     this.tunnelCells.clear();
     this.holeCells.clear();
@@ -841,6 +841,8 @@ export class GameEngine {
     this.missionElapsedSec = 0;
     this.shotsFired = 0;
     this.damageTaken = 0;
+    this.hitCount = 0;
+    this.usedNonMeleeWeapon = false;
     this.mpUsed = 0;
     this.alertsTriggered = 0;
 
@@ -920,10 +922,10 @@ export class GameEngine {
       angle: 0,
       hp: maxHp,
       maxHp,
-      mp: this.profile.bodyClass === 'witch' ? 500 : 0,
-      maxMp: this.profile.bodyClass === 'witch' ? 500 : 0,
-      stamina: this.profile.bodyClass === 'thief' ? 100 : 0,
-      maxStamina: this.profile.bodyClass === 'thief' ? 100 : 0,
+      mp: this.profile.bodyClass === 'witch' ? WITCH_FLIGHT_CONFIG.maxMp : 0,
+      maxMp: this.profile.bodyClass === 'witch' ? WITCH_FLIGHT_CONFIG.maxMp : 0,
+      stamina: this.profile.bodyClass === 'thief' ? THIEF_DASH_CONFIG.maxStamina : 0,
+      maxStamina: this.profile.bodyClass === 'thief' ? THIEF_DASH_CONFIG.maxStamina : 0,
       isFlying: false,
       isDashing: false,
       layer: 'ground',
@@ -1107,7 +1109,10 @@ export class GameEngine {
     const world = custom
       ? generateWorldFromCustomMap(custom, mult)
       : generateAntNestWorld(mult, this.seed, this.currentStageId);
-    this.enemies = world.enemies;
+    this.enemies =
+      world.phaseKind === 'defense'
+        ? world.enemies.filter((e) => e.role === 'wall' || e.coneRange <= 0 || e.coneRange >= 100)
+        : world.enemies;
     this.wallLookup = world.wallLookup;
     this.nextEntityId = world.nextId + 500;
     this.midBossRef = this.enemies.find((e) => e.role === 'mid_boss') || null;
@@ -1123,12 +1128,22 @@ export class GameEngine {
     this.activeWireSlotIndex = -1;
     this.knifeDashTimer = 0;
     this.knifeDashHitIds.clear();
+    this.shieldBashTimer = 0;
+    this.shieldBashHitIds.clear();
     this.tunnelCells.clear();
     this.holeCells.clear();
     this.missionLoot = [];
     this.ammoPicker = null;
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
+    this.witchFlightPhase = 'ground';
+    this.witchFlightElapsed = 0;
+    this.witchLandingTimer = 0;
+    this.mpExhausted = false;
+    this.onLowWallPerch = false;
+    this.staminaExhausted = false;
+    this.thiefDashHoldSec = 0;
 
     this.phaseKind = world.phaseKind;
     this.npcs = world.npcs.map((n) => ({
@@ -1157,6 +1172,8 @@ export class GameEngine {
     this.missionElapsedSec = 0;
     this.shotsFired = 0;
     this.damageTaken = 0;
+    this.hitCount = 0;
+    this.usedNonMeleeWeapon = false;
     this.mpUsed = 0;
     this.alertsTriggered = 0;
     this.bossVolleyCount = 0;
@@ -1171,10 +1188,10 @@ export class GameEngine {
       angle: 0,
       hp: maxHp,
       maxHp,
-      mp: this.profile.bodyClass === 'witch' ? 500 : 0,
-      maxMp: this.profile.bodyClass === 'witch' ? 500 : 0,
-      stamina: this.profile.bodyClass === 'thief' ? 100 : 0,
-      maxStamina: this.profile.bodyClass === 'thief' ? 100 : 0,
+      mp: this.profile.bodyClass === 'witch' ? WITCH_FLIGHT_CONFIG.maxMp : 0,
+      maxMp: this.profile.bodyClass === 'witch' ? WITCH_FLIGHT_CONFIG.maxMp : 0,
+      stamina: this.profile.bodyClass === 'thief' ? THIEF_DASH_CONFIG.maxStamina : 0,
+      maxStamina: this.profile.bodyClass === 'thief' ? THIEF_DASH_CONFIG.maxStamina : 0,
       isFlying: false,
       isDashing: false,
       layer: 'ground',
@@ -1276,6 +1293,22 @@ export class GameEngine {
       this.selectWeapon(next.id);
       return;
     }
+    const prevSlot = this.weaponSlots[this.activeSlotIndex];
+    if (
+      prevSlot &&
+      getWeaponById(prevSlot.weaponId).archetype === 'shield' &&
+      this.shieldChargeHoldSec >= SHIELD_LONG_CHARGE_THRESHOLD_SEC
+    ) {
+      prevSlot.fireCooldown = Math.max(prevSlot.fireCooldown, SHIELD_LONG_CHARGE_COOLDOWN_SEC);
+      this.hitMarkers.push({
+        x: this.player.x,
+        y: this.player.y - 0.72,
+        text: '再発動 1.0s',
+        color: '#f59e0b',
+        life: 0.75,
+        maxLife: 0.75,
+      });
+    }
     this.activeSlotIndex = (this.activeSlotIndex + 1) % this.weaponSlots.length;
     const slot = this.weaponSlots[this.activeSlotIndex];
     const next = getWeaponById(slot.weaponId);
@@ -1283,6 +1316,7 @@ export class GameEngine {
     this.player.ammoElement = next.defaultElement;
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
     this.snipeMode = false;
     this.setNote(`武器切替: ${next.name}${slot.reloadLeft > 0 ? ' (リロード中)' : ''}`);
     this.emitHud();
@@ -1290,8 +1324,27 @@ export class GameEngine {
 
   public selectWeaponSlot(slotIdx: number): void {
     if (slotIdx < 0 || slotIdx >= this.weaponSlots.length) return;
+    if (slotIdx !== this.activeSlotIndex) {
+      const prevSlot = this.weaponSlots[this.activeSlotIndex];
+      if (
+        prevSlot &&
+        getWeaponById(prevSlot.weaponId).archetype === 'shield' &&
+        this.shieldChargeHoldSec >= SHIELD_LONG_CHARGE_THRESHOLD_SEC
+      ) {
+        prevSlot.fireCooldown = Math.max(prevSlot.fireCooldown, SHIELD_LONG_CHARGE_COOLDOWN_SEC);
+        this.hitMarkers.push({
+          x: this.player.x,
+          y: this.player.y - 0.72,
+          text: '再発動 1.0s',
+          color: '#f59e0b',
+          life: 0.75,
+          maxLife: 0.75,
+        });
+      }
+    }
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
     this.snipeMode = false;
     this.activeSlotIndex = slotIdx;
     const slot = this.weaponSlots[slotIdx];
@@ -1308,6 +1361,23 @@ export class GameEngine {
       this.setNote('MPを使用する武器はウィッチ専用です');
       this.emitHud();
       return;
+    }
+    const prevSlot = this.weaponSlots[this.activeSlotIndex];
+    if (
+      prevSlot &&
+      prevSlot.weaponId !== id &&
+      getWeaponById(prevSlot.weaponId).archetype === 'shield' &&
+      this.shieldChargeHoldSec >= SHIELD_LONG_CHARGE_THRESHOLD_SEC
+    ) {
+      prevSlot.fireCooldown = Math.max(prevSlot.fireCooldown, SHIELD_LONG_CHARGE_COOLDOWN_SEC);
+      this.hitMarkers.push({
+        x: this.player.x,
+        y: this.player.y - 0.72,
+        text: '再発動 1.0s',
+        color: '#f59e0b',
+        life: 0.75,
+        maxLife: 0.75,
+      });
     }
     const slotIdx = this.weaponSlots.findIndex((s) => s.weaponId === id);
     if (slotIdx >= 0) {
@@ -1329,6 +1399,7 @@ export class GameEngine {
     this.player.ammoElement = w.defaultElement;
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
     this.snipeMode = false;
     this.setNote(`武器装備: ${w.name}`);
     this.emitHud();
@@ -1343,6 +1414,7 @@ export class GameEngine {
     if (slot.usesLeft !== null && slot.usesLeft <= 0) return;
     this.isCharging = false;
     this.chargeElapsed = 0;
+    this.shieldChargeHoldSec = 0;
     this.snipeMode = false;
     slot.reloadLeft = def.reloadTime;
     this.setNote(`${def.name} リロード中 (${def.reloadTime.toFixed(1)}s)`);
@@ -1958,9 +2030,6 @@ export class GameEngine {
         this.rightMouseDown && !this.rightMouseReloadTriggered && this.phase === 'PLAYING';
       this.resetRightMouse();
       if (shouldSwitch) {
-        this.isCharging = false;
-        this.chargeElapsed = 0;
-        this.snipeMode = false;
         this.cycleWeapon();
       }
     }
@@ -2035,6 +2104,7 @@ export class GameEngine {
         this.rightMouseReloadTriggered = true;
         this.isCharging = false;
         this.chargeElapsed = 0;
+        this.shieldChargeHoldSec = 0;
         this.snipeMode = false;
         this.triggerManualReload();
       }
@@ -2148,31 +2218,133 @@ export class GameEngine {
     if (this.overchargeTimer > 0) this.overchargeTimer = Math.max(0, this.overchargeTimer - dt);
     if (this.ammoPickerCooldown > 0) this.ammoPickerCooldown = Math.max(0, this.ammoPickerCooldown - dt);
 
-    // Class movement resource management (Witch MP / Thief Stamina)
-    const actionHeld =
-      this.keys.has(kb.actionMove) || this.keys.has('ShiftRight') || this.virtualInput.actionHeld;
-    this.player.isFlying = false;
-    this.player.isDashing = false;
+    // Charge-driven class movement resources (Shift activation removed!)
+    const preSlot = this.weaponSlots[this.activeSlotIndex];
+    const preWeapon = preSlot ? getWeaponById(preSlot.weaponId) : null;
+    const preAttackHeld =
+      this.mouseDownLeft || this.keys.has(kb.attack) || this.virtualInput.attackHeld;
+    const preIsMagic = Boolean(preWeapon && isMagicArchetype(preWeapon.archetype));
+    const preIsWire = Boolean(preWeapon && isWireArchetype(preWeapon.archetype));
+    const preSlotReady = Boolean(
+      preSlot &&
+        preWeapon &&
+        preSlot.fireCooldown <= 0 &&
+        preSlot.reloadLeft <= 0 &&
+        (preSlot.usesLeft === null || preSlot.usesLeft > 0)
+    );
+
     let actionSpeedMult = 1.0;
+    this.player.isDashing = false;
 
     if (this.profile.bodyClass === 'witch') {
       const flightEfficiency = 1 + armor.flightDurationPct / 100;
-      const drainPerSec = (500 / 5) / flightEfficiency; // MP500 -> ~5s flight
-      if (actionHeld && this.player.mp > 4 && this.player.layer === 'ground') {
-        this.player.isFlying = true;
+      const drainPerSec = WITCH_FLIGHT_CONFIG.drainPerSec / flightEfficiency;
+      const canFlyNow =
+        preIsMagic &&
+        preSlotReady &&
+        preAttackHeld &&
+        !this.mpExhausted &&
+        this.player.mp > 0 &&
+        this.player.layer === 'ground';
+
+      if (canFlyNow) {
+        if (this.witchFlightPhase === 'ground' || this.witchFlightPhase === 'landing') {
+          // Stepping off a black/low wall bypasses the initial 0.5s wait immediately
+          this.witchFlightPhase = this.onLowWallPerch ? 'airborne' : 'takeoff';
+          this.witchFlightElapsed = this.onLowWallPerch ? WITCH_FLIGHT_CONFIG.takeoffSec : 0;
+          this.witchLandingTimer = 0;
+        }
+        this.witchFlightElapsed += dt;
         this.player.mp = Math.max(0, this.player.mp - drainPerSec * dt);
+        this.mpUsed += drainPerSec * dt;
+
+        if (this.witchFlightElapsed >= WITCH_FLIGHT_CONFIG.takeoffSec) {
+          this.witchFlightPhase = 'airborne';
+          actionSpeedMult = WITCH_FLIGHT_CONFIG.maxSpeedMult;
+        } else {
+          this.witchFlightPhase = 'takeoff';
+          const ramp = this.witchFlightElapsed / WITCH_FLIGHT_CONFIG.takeoffSec;
+          actionSpeedMult = 1.0 + (WITCH_FLIGHT_CONFIG.maxSpeedMult - 1.0) * ramp;
+        }
+
+        if (this.player.mp <= 0) {
+          this.player.mp = 0;
+          this.mpExhausted = true;
+          this.witchFlightPhase = 'landing';
+          this.witchLandingTimer = WITCH_FLIGHT_CONFIG.landingSec;
+          this.setNote('MP使い切り — 全快するまで魔法・飛翔不可');
+        }
       } else {
-        this.player.mp = Math.min(this.player.maxMp, this.player.mp + (500 / 15) * dt); // 15s full regen
+        if (this.witchFlightPhase === 'airborne' || this.witchFlightPhase === 'takeoff') {
+          this.witchFlightPhase = 'landing';
+          this.witchLandingTimer = WITCH_FLIGHT_CONFIG.landingSec;
+        }
+        if (this.witchFlightPhase === 'landing') {
+          this.witchLandingTimer = Math.max(0, this.witchLandingTimer - dt);
+          const ramp = this.witchLandingTimer / WITCH_FLIGHT_CONFIG.landingSec;
+          actionSpeedMult = 1.0 + (WITCH_FLIGHT_CONFIG.maxSpeedMult - 1.0) * ramp;
+          if (this.witchLandingTimer <= 0) {
+            this.witchFlightPhase = 'ground';
+          }
+        }
+        if (this.player.mp < this.player.maxMp) {
+          this.player.mp = Math.min(
+            this.player.maxMp,
+            this.player.mp + WITCH_FLIGHT_CONFIG.regenPerSec * dt
+          );
+          if (this.player.mp >= this.player.maxMp && this.mpExhausted) {
+            this.mpExhausted = false;
+            this.setNote('MP全快 — 魔法・飛翔が再使用可能');
+          }
+        }
       }
+
+      this.onLowWallPerch = this.isFootprintOnLowWall(this.player.x, this.player.y);
+      this.player.isFlying = this.witchFlightPhase === 'airborne' || this.onLowWallPerch;
     } else if (this.profile.bodyClass === 'thief') {
+      this.witchFlightPhase = 'ground';
+      this.onLowWallPerch = false;
+      this.player.isFlying = false;
+
       const dashBonus = 1 + armor.dashBonusPct / 100;
-      if (actionHeld && this.player.stamina > 2 && !this.activeWireTrap) {
+      const profile = preWeapon ? getThiefDashProfile(preWeapon) : null;
+      this.thiefDashMaxSec = profile ? profile.maxDurationSec : THIEF_DASH_CONFIG.defaultNonExclusiveDashSec;
+      const canDashCharge =
+        preSlotReady &&
+        preAttackHeld &&
+        !preIsWire &&
+        !this.staminaExhausted &&
+        this.player.stamina > 0 &&
+        !this.activeWireTrap &&
+        Boolean(profile);
+
+      if (canDashCharge && profile) {
         this.player.isDashing = true;
-        actionSpeedMult = 1.3 * dashBonus; // +30% speed boost
-        this.player.stamina = Math.max(0, this.player.stamina - (100 / 3) * dt); // 100 stamina -> ~3s dash
+        actionSpeedMult = THIEF_DASH_CONFIG.dashSpeedMult * dashBonus;
+        this.thiefDashHoldSec += dt;
+        this.player.stamina = Math.max(0, this.player.stamina - profile.staminaPerSec * dt);
+        if (this.player.stamina <= 0) {
+          this.player.stamina = 0;
+          this.staminaExhausted = true;
+          this.setNote(`スタミナ切れ — ${profile.exhaustLabel}`);
+        }
       } else if (!this.wireLastStaminaDrained && !this.activeWireTrap) {
-        this.player.stamina = Math.min(this.player.maxStamina, this.player.stamina + (100 / 5) * dt); // 5s full regen
+        this.thiefDashHoldSec = 0;
+        if (this.player.stamina < this.player.maxStamina) {
+          this.player.stamina = Math.min(
+            this.player.maxStamina,
+            this.player.stamina + THIEF_DASH_CONFIG.regenPerSec * dt
+          );
+          if (this.player.stamina >= this.player.maxStamina && this.staminaExhausted) {
+            this.staminaExhausted = false;
+            this.setNote('スタミナ全快 — 溜めダッシュ再使用可能');
+          }
+        }
       }
+    } else {
+      this.witchFlightPhase = 'ground';
+      this.onLowWallPerch = false;
+      this.player.isFlying = false;
     }
     this.wireLastStaminaDrained = false;
 
@@ -2247,6 +2419,41 @@ export class GameEngine {
       }
       this.spawnParticles(this.player.x, this.player.y, '#e2e8f0', 2);
       this.knifeDashTimer = Math.max(0, this.knifeDashTimer - dt);
+    } else if (this.shieldBashTimer > 0) {
+      const bashStepDt = Math.min(dt, this.shieldBashTimer);
+      const totalStep = this.shieldBashSpeed * bashStepDt;
+      const subSteps = Math.max(1, Math.ceil(totalStep / 0.14));
+      const subDist = totalStep / subSteps;
+      for (let s = 0; s < subSteps; s++) {
+        const nx = this.player.x + this.shieldBashDirX * subDist;
+        const ny = this.player.y + this.shieldBashDirY * subDist;
+        let moved = false;
+        if (this.canPlayerStand(nx, this.player.y)) {
+          this.player.x = nx;
+          moved = true;
+        }
+        if (this.canPlayerStand(this.player.x, ny)) {
+          this.player.y = ny;
+          moved = true;
+        }
+        this.applyShieldRectHit(
+          this.shieldBashWidth,
+          this.shieldBashDepth,
+          this.shieldBashAngle,
+          this.shieldBashDamage,
+          this.shieldBashElement,
+          this.shieldBashKnockback,
+          this.shieldBashHitIds
+        );
+        if (!moved) break;
+      }
+      this.spawnParticles(
+        this.player.x + this.shieldBashDirX * 0.45,
+        this.player.y + this.shieldBashDirY * 0.45,
+        '#38bdf8',
+        2
+      );
+      this.shieldBashTimer = Math.max(0, this.shieldBashTimer - dt);
     } else if (dx !== 0 || dy !== 0) {
       const len = Math.hypot(dx, dy);
       if (len > 1) {
@@ -2313,6 +2520,7 @@ export class GameEngine {
     if (isWireEquipped && activeWeapon && activeSlot) {
       this.isCharging = false;
       this.chargeElapsed = 0;
+      this.shieldChargeHoldSec = 0;
       this.snipeMode = false;
       this.chargeWeaponId = activeWeapon.id;
       this.updateWireDeployment(dt, activeWeapon, activeSlot, attackHeld);
@@ -2322,10 +2530,25 @@ export class GameEngine {
       this.finalizeActiveWireTrap();
     }
 
+    const isThief = this.profile.bodyClass === 'thief';
+    const isWitchMagic = Boolean(activeWeapon && this.profile.bodyClass === 'witch' && isMagicArchetype(activeWeapon.archetype));
+    const effectiveChargeTime = activeWeapon
+      ? isThief
+        ? this.thiefDashMaxSec
+        : isWitchMagic
+        ? WITCH_FLIGHT_CONFIG.maxFlightSec
+        : activeWeapon.chargeTime
+      : 0;
+
+    const blockedByExhaustion =
+      (isWitchMagic && this.mpExhausted) ||
+      (isThief && this.staminaExhausted);
+
     const canCharge = Boolean(
       activeSlot &&
         activeWeapon &&
-        activeWeapon.chargeTime > 0 &&
+        effectiveChargeTime > 0 &&
+        !blockedByExhaustion &&
         activeSlot.fireCooldown <= 0 &&
         activeSlot.reloadLeft <= 0 &&
         (activeSlot.usesLeft === null || activeSlot.usesLeft > 0)
@@ -2334,31 +2557,96 @@ export class GameEngine {
     if (activeWeapon && this.chargeWeaponId !== activeWeapon.id) {
       this.isCharging = false;
       this.chargeElapsed = 0;
+      this.shieldChargeHoldSec = 0;
       this.snipeMode = false;
+      this.thiefDashHoldSec = 0;
       this.chargeWeaponId = activeWeapon.id;
     }
 
-    if (canCharge && activeWeapon) {
+    if (isWitchMagic && this.mpExhausted && this.isCharging && activeWeapon) {
+      // Auto-release magic attack when MP exhausts mid-flight
+      const ratio = Math.min(1, this.chargeElapsed / Math.max(0.05, effectiveChargeTime));
+      this.isCharging = false;
+      this.chargeElapsed = 0;
+      this.snipeMode = false;
+      this.tryPlayerAttack(ratio, false);
+    } else if (isThief && this.staminaExhausted && this.isCharging && activeWeapon) {
+      // Auto-release attack when Thief stamina exhausts mid-charge-dash
+      const ratio = Math.min(1, this.chargeElapsed / Math.max(0.05, effectiveChargeTime));
+      const wasSniping = this.snipeMode && activeWeapon.archetype === 'sniper';
+      this.isCharging = false;
+      this.chargeElapsed = 0;
+      this.thiefDashHoldSec = 0;
+      this.snipeMode = false;
+      this.tryPlayerAttack(ratio, wasSniping);
+    } else if (canCharge && activeWeapon && activeSlot) {
       if (attackHeld) {
         this.isCharging = true;
-        this.chargeElapsed = Math.min(activeWeapon.chargeTime, this.chargeElapsed + dt);
+        this.chargeElapsed = Math.min(effectiveChargeTime, this.chargeElapsed + dt);
         this.snipeMode = activeWeapon.archetype === 'sniper';
+        if (activeWeapon.archetype === 'shield') {
+          this.shieldChargeHoldSec += dt;
+          if (this.shieldChargeHoldSec >= SHIELD_MAX_CHARGE_HOLD_SEC) {
+            const ratio = Math.min(1, this.chargeElapsed / Math.max(0.05, effectiveChargeTime));
+            this.isCharging = false;
+            this.chargeElapsed = 0;
+            this.shieldChargeHoldSec = 0;
+            this.snipeMode = false;
+            this.tryPlayerAttack(ratio, false);
+            activeSlot.fireCooldown = Math.max(activeSlot.fireCooldown, SHIELD_LONG_CHARGE_COOLDOWN_SEC);
+            this.player.fireCooldown = activeSlot.fireCooldown;
+            this.hitMarkers.push({
+              x: this.player.x,
+              y: this.player.y - 0.72,
+              text: '限界! 1.0s',
+              color: '#dc2626',
+              life: 0.85,
+              maxLife: 0.85,
+            });
+          }
+        } else {
+          this.shieldChargeHoldSec = 0;
+        }
       } else if (this.isCharging && this.attackWasHeld) {
-        const ratio = Math.min(1, this.chargeElapsed / Math.max(0.05, activeWeapon.chargeTime));
+        const ratio = Math.min(1, this.chargeElapsed / Math.max(0.05, effectiveChargeTime));
         const wasSniping = this.snipeMode && activeWeapon.archetype === 'sniper';
+        const shieldHeldSec = activeWeapon.archetype === 'shield' ? this.shieldChargeHoldSec : 0;
         this.isCharging = false;
         this.chargeElapsed = 0;
+        this.shieldChargeHoldSec = 0;
+        this.thiefDashHoldSec = 0;
         this.snipeMode = false;
         this.tryPlayerAttack(ratio, wasSniping);
+        if (activeWeapon.archetype === 'shield' && shieldHeldSec >= SHIELD_LONG_CHARGE_THRESHOLD_SEC) {
+          activeSlot.fireCooldown = Math.max(activeSlot.fireCooldown, SHIELD_LONG_CHARGE_COOLDOWN_SEC);
+          this.player.fireCooldown = activeSlot.fireCooldown;
+          this.hitMarkers.push({
+            x: this.player.x,
+            y: this.player.y - 0.72,
+            text: '再発動 1.0s',
+            color: '#f59e0b',
+            life: 0.75,
+            maxLife: 0.75,
+          });
+        }
       } else {
+        this.shieldChargeHoldSec = 0;
         this.snipeMode = false;
       }
     } else {
       this.isCharging = false;
       this.chargeElapsed = 0;
+      this.shieldChargeHoldSec = 0;
       this.snipeMode = false;
       if (attackHeld) {
-        this.tryPlayerAttack(0, false);
+        // When Thief is exhausted, uncharged tap attacks still work (except MP magic when Witch is exhausted)
+        if (isWitchMagic && this.mpExhausted) {
+          if (!this.attackWasHeld) {
+            this.setNote('MP全快待ち — 回復するまで魔法は発動不可');
+          }
+        } else {
+          this.tryPlayerAttack(0, false);
+        }
       }
     }
     this.attackWasHeld = attackHeld;
@@ -2397,11 +2685,12 @@ export class GameEngine {
     const canDeployHere = this.player.layer === 'ground' && !this.player.isFlying;
     const drainPerSec = this.getWireStaminaPerSec(weapon);
 
-    if (!attackHeld || !canDeployHere || this.player.stamina <= 0.5) {
+    if (!attackHeld || !canDeployHere || this.player.stamina <= 0.5 || this.staminaExhausted) {
       if (this.activeWireTrap) {
         this.finalizeActiveWireTrap();
         if (attackHeld && this.player.stamina <= 0.5) {
-          this.setNote('スタミナ切れ — 鋼線を設置してリロードに入りました');
+          this.staminaExhausted = true;
+          this.setNote('スタミナ切れ — ST全快まで鋼線設置不可');
         }
       }
       return;
@@ -2467,8 +2756,10 @@ export class GameEngine {
       );
     }
     if (this.player.stamina <= 0.5) {
+      this.player.stamina = 0;
+      this.staminaExhausted = true;
       this.finalizeActiveWireTrap();
-      this.setNote('スタミナ切れ — 鋼線を設置してリロードに入りました');
+      this.setNote('スタミナ切れ — ST全快まで鋼線設置不可');
     }
   }
 
@@ -2505,6 +2796,7 @@ export class GameEngine {
           slot.usesLeft = Math.max(0, slot.usesLeft - 1);
         }
         this.shotsFired++;
+        this.usedNonMeleeWeapon = true;
         this.setNote(`鋼線設置完了 — リロード ${slot.reloadLeft.toFixed(1)}s`);
       }
     }
@@ -2643,6 +2935,21 @@ export class GameEngine {
     }
   }
 
+  private isFootprintOnLowWall(x: number, y: number): boolean {
+    if (this.player.layer !== 'ground') return false;
+    const r = this.player.radius;
+    const minX = Math.floor(x - r);
+    const maxX = Math.floor(x + r);
+    const minY = Math.floor(y - r);
+    const maxY = Math.floor(y + r);
+    for (let gy = minY; gy <= maxY; gy++) {
+      for (let gx = minX; gx <= maxX; gx++) {
+        if (this.getWallHeightAt(gx, gy) === 'low') return true;
+      }
+    }
+    return false;
+  }
+
   private canPlayerStand(x: number, y: number): boolean {
     if (x < 0.4 || y < 0.4 || x >= MAP_SIZE - 0.4 || y >= MAP_SIZE - 0.4) return false;
     if (this.player.layer === 'underground') {
@@ -2653,12 +2960,22 @@ export class GameEngine {
     const maxX = Math.floor(x + r);
     const minY = Math.floor(y - r);
     const maxY = Math.floor(y + r);
+    let targetHasLow = false;
     for (let gy = minY; gy <= maxY; gy++) {
       for (let gx = minX; gx <= maxX; gx++) {
         const wh = this.getWallHeightAt(gx, gy);
         if (wh === 'high') return false; // Blue high wall blocks even flying witch!
-        if (wh === 'low' && !this.player.isFlying) return false;
+        if (wh === 'low') targetHasLow = true;
       }
+    }
+    const activelyFlying =
+      this.witchFlightPhase === 'airborne' || this.witchFlightPhase === 'takeoff';
+    if (targetHasLow && !activelyFlying && !this.onLowWallPerch) {
+      return false;
+    }
+    // Perched Witch cannot walk off a black/low wall without performing a flight action
+    if (this.onLowWallPerch && !targetHasLow && !activelyFlying) {
+      return false;
     }
     return true;
   }
@@ -2789,6 +3106,96 @@ export class GameEngine {
     this.emitHud();
   }
 
+  private isChargingShield(): boolean {
+    if (!this.isCharging) return false;
+    const slot = this.weaponSlots[this.activeSlotIndex];
+    if (!slot) return false;
+    return getWeaponById(slot.weaponId).archetype === 'shield';
+  }
+
+  private isInsideShieldRect(
+    tx: number,
+    ty: number,
+    targetRadius: number,
+    width: number,
+    depth: number,
+    angle: number
+  ): boolean {
+    const fx = Math.cos(angle);
+    const fy = Math.sin(angle);
+    const dx = tx - this.player.x;
+    const dy = ty - this.player.y;
+    const forward = dx * fx + dy * fy;
+    const lateral = Math.abs(-dx * fy + dy * fx);
+    return (
+      forward >= -0.15 - targetRadius &&
+      forward <= depth + targetRadius &&
+      lateral <= width * 0.5 + targetRadius
+    );
+  }
+
+  private applyShieldRectHit(
+    width: number,
+    depth: number,
+    angle: number,
+    damage: number,
+    element: HitElement,
+    knockback: number,
+    hitIds: Set<number>
+  ): void {
+    const fx = Math.cos(angle);
+    const fy = Math.sin(angle);
+    const pushOriginX = this.player.x - fx * 0.5;
+    const pushOriginY = this.player.y - fy * 0.5;
+
+    // Cancel incoming enemy projectiles inside the pushing shield rectangle
+    for (const proj of this.projectiles) {
+      if (proj.fromPlayer || !proj.alive) continue;
+      if (this.isInsideShieldRect(proj.x, proj.y, proj.radius + 0.12, width, depth, angle)) {
+        proj.alive = false;
+        this.spawnParticles(proj.x, proj.y, '#38bdf8', 5);
+      }
+    }
+
+    // Damage & push enemies inside the pushing shield rectangle
+    const queryRadius = Math.hypot(width * 0.5, depth) + 1.2;
+    const near = this.spatialHash.queryRadius(
+      this.player.x + fx * depth * 0.5,
+      this.player.y + fy * depth * 0.5,
+      queryRadius,
+      this.queryBuf
+    );
+    this.verification.spatialHashChecks++;
+    for (let i = 0; i < near.length; i++) {
+      const e = near[i];
+      if (!e.alive || hitIds.has(e.id)) continue;
+      if (!this.isInsideShieldRect(e.x, e.y, e.radius, width, depth, angle)) continue;
+      hitIds.add(e.id);
+      const hit = this.applyPlayerHitToEnemy(
+        e,
+        damage,
+        element,
+        pushOriginX,
+        pushOriginY,
+        e.x,
+        e.y,
+        knockback
+      );
+      if (hit && knockback !== 0) {
+        this.applyKnockback(e, pushOriginX, pushOriginY, knockback);
+      }
+    }
+
+    // Shield bash kills NPCs caught inside the rectangle in 1 hit
+    for (let ni = 0; ni < this.npcs.length; ni++) {
+      const npc = this.npcs[ni];
+      if (npc.alive === false) continue;
+      if (this.isInsideShieldRect(npc.x, npc.y, 0.42, width, depth, angle)) {
+        this.killNpc(npc);
+      }
+    }
+  }
+
   private tryPlayerAttack(chargeRatio = 0, snipeShot = false): void {
     const slot = this.weaponSlots[this.activeSlotIndex];
     if (!slot) return;
@@ -2802,18 +3209,29 @@ export class GameEngine {
       return;
     }
 
-    // Witch MP cost check (magic laser scales slight MP cost with charge)
-    const mpCost = weapon.mpCost > 0 ? Math.round(weapon.mpCost * (1 + chargeRatio * 0.5)) : 0;
-    if (mpCost > 0) {
-      if (this.player.mp < mpCost) {
-        this.setNote(`MP不足 (${Math.floor(this.player.mp)}/${mpCost})`);
+    // Witch MP cost check (flight already drains MP continuously during charge; auto-release on exhaust still fires)
+    const rawMpCost =
+      weapon.mpCost > 0
+        ? this.profile.bodyClass === 'witch' && isMagicArchetype(weapon.archetype)
+          ? 0
+          : Math.round(weapon.mpCost * (1 + chargeRatio * 0.5))
+        : 0;
+    if (rawMpCost > 0) {
+      if (this.mpExhausted || this.player.mp < rawMpCost) {
+        this.setNote(`MP不足 (${Math.floor(this.player.mp)}/${rawMpCost})`);
         slot.fireCooldown = 0.25;
         return;
       }
-      this.player.mp -= mpCost;
-      this.mpUsed += mpCost;
+      this.player.mp = Math.max(0, this.player.mp - rawMpCost);
+      this.mpUsed += rawMpCost;
+      if (this.player.mp <= 0) {
+        this.mpExhausted = true;
+      }
     }
     this.shotsFired++;
+    if (!weapon.isMelee) {
+      this.usedNonMeleeWeapon = true;
+    }
 
     // Apply charge effect bonuses per weapon
     const cr = Math.max(0, Math.min(1, chargeRatio));
@@ -2882,22 +3300,94 @@ export class GameEngine {
     // Elementless magic ignores player element toggle and hits all layers
     const element: HitElement = weapon.elementless ? 'none' : this.player.ammoElement;
 
-    // Special: Shield bash cancels incoming enemy bullets in front cone
+    // Special: Shield bash uses a player-attached forward-pushing rectangle + charge-scaled dash (max 1 tile)
     if (weapon.archetype === 'shield') {
-      for (const proj of this.projectiles) {
-        if (proj.fromPlayer || !proj.alive) continue;
-        const dist = Math.hypot(proj.x - this.player.x, proj.y - this.player.y);
-        if (dist <= finalRange + 0.5) {
-          const ang = Math.atan2(proj.y - this.player.y, proj.x - this.player.x);
-          if (Math.abs(angleDiff(this.player.angle, ang)) < 0.95) {
-            proj.alive = false;
-            this.spawnParticles(proj.x, proj.y, '#38bdf8', 5);
-          }
-        }
+      soundFX.melee();
+      const spec = getShieldVariantSpec(weapon.variantIndex);
+      const shieldWidth = spec.width * (1 + cr * 0.18);
+      const shieldDepth = spec.depth * (1 + cr * 0.15);
+      const bashDist = Math.min(1.0, spec.maxBashDist * cr);
+      const hitIds = new Set<number>();
+      this.shieldBashHitIds = hitIds;
+
+      this.slashes.push({
+        x: this.player.x,
+        y: this.player.y,
+        angle: this.player.angle,
+        range: shieldDepth,
+        width: shieldWidth,
+        element,
+        layer: this.player.layer,
+        life: 0.16,
+        maxLife: 0.16,
+        kind: 'shield_wave',
+        followPlayer: true,
+      });
+
+      this.applyShieldRectHit(
+        shieldWidth,
+        shieldDepth,
+        this.player.angle,
+        finalDamage,
+        element,
+        finalKnockback,
+        hitIds
+      );
+
+      if (bashDist > 0.04) {
+        this.shieldBashTimer = SHIELD_BASH_DURATION;
+        this.shieldBashDirX = Math.cos(this.player.angle);
+        this.shieldBashDirY = Math.sin(this.player.angle);
+        this.shieldBashSpeed = bashDist / SHIELD_BASH_DURATION;
+        this.shieldBashDamage = finalDamage;
+        this.shieldBashElement = element;
+        this.shieldBashWidth = shieldWidth;
+        this.shieldBashDepth = shieldDepth;
+        this.shieldBashKnockback = finalKnockback;
+        this.shieldBashAngle = this.player.angle;
       }
+      return;
     }
 
-    // Special: Elementless Magic Laser (instant piercing beam + effect area!)
+    // Special: Magic Wings (elementless homing spread laser bolts!)
+    if (weapon.archetype === 'magic_wings') {
+      soundFX.shoot('blue');
+      const count = Math.max(3, weapon.spreadCount || 5);
+      for (let i = 0; i < count; i++) {
+        const offset = (i - (count - 1) / 2) * (weapon.spreadAngle / Math.max(1, count - 1));
+        const ang = this.player.angle + offset;
+        const muzzleX = this.player.x + Math.cos(ang) * 0.36;
+        const muzzleY = this.player.y + Math.sin(ang) * 0.36;
+        const speed = weapon.bulletSpeed * (1 + cr * 0.25);
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          fromPlayer: true,
+          element: 'none',
+          layer: 'air',
+          x: muzzleX,
+          y: muzzleY,
+          vx: Math.cos(ang) * speed,
+          vy: Math.sin(ang) * speed,
+          startX: muzzleX,
+          startY: muzzleY,
+          maxRange: finalRange,
+          damage: finalDamage,
+          radius: 0.16,
+          knockback: finalKnockback,
+          kind: 'laser_zone',
+          life: 2.2,
+          maxLife: 2.2,
+          homing: true,
+          armed: false,
+          pierce: false,
+          isBoss: false,
+          alive: true,
+        });
+      }
+      return;
+    }
+
+    // Special: Elementless Magic Broom Laser (instant piercing beam + effect area!)
     if (weapon.archetype === 'laser' || weapon.elementless) {
       soundFX.shoot('blue');
       const beamHalfWidth = Math.max(0.32, finalAoe * 0.55);
@@ -3399,70 +3889,23 @@ export class GameEngine {
   }
 
   private computeScoreBreakdown(): ScoreBreakdown {
-    const clearTimeSec = Math.max(0.1, Number(this.missionElapsedSec.toFixed(1)));
-    const kills = this.player.kills;
-    const isIntel = this.phaseKind === 'intel';
-    const baseScore = isIntel ? 3500 : 3000;
-    // Episodes 1-2 reward stealth: fewer kills = MUCH higher bonus!
-    const stealthBonus = isIntel ? Math.max(0, 5000 - kills * 450) : 0;
-    const dialogueBonus = this.dialogueBonusEarned;
-    const timeBonus = Math.max(0, Math.round((180 - clearTimeSec) * 18));
-    const ammoPenalty = Math.min(2000, this.shotsFired * 4);
-    const damagePenalty = Math.min(2500, Math.round(this.damageTaken * 10));
-    const mpPenalty = Math.min(1200, Math.round(this.mpUsed * 0.6));
-    const alertPenalty = isIntel ? Math.min(2500, this.alertsTriggered * 300) : Math.min(1000, this.alertsTriggered * 60);
-    const npcKillPenalty = this.npcKills * 600;
-    const rawTotal =
-      baseScore +
-      stealthBonus +
-      dialogueBonus +
-      timeBonus -
-      ammoPenalty -
-      damagePenalty -
-      mpPenalty -
-      alertPenalty -
-      npcKillPenalty;
-    // Allow negative total score when residents are killed
-    const totalScore = this.npcKills > 0 ? rawTotal : Math.max(100, rawTotal);
-    const rank: ScoreRank = isIntel
-      ? totalScore >= 7200
-        ? 'S'
-        : totalScore >= 5200
-        ? 'A'
-        : totalScore >= 3400
-        ? 'B'
-        : 'C'
-      : totalScore >= 4600
-      ? 'S'
-      : totalScore >= 3400
-      ? 'A'
-      : totalScore >= 2200
-      ? 'B'
-      : 'C';
-    return {
+    return computeMissionScoreBreakdown({
       stageId: this.currentStageId,
       phaseKind: this.phaseKind,
-      totalScore,
-      rank,
-      clearTimeSec,
-      kills,
-      stealthBonus,
-      timeBonus,
-      shotsFired: this.shotsFired,
-      ammoPenalty,
-      damageTaken: Math.round(this.damageTaken),
-      damagePenalty,
-      mpUsed: Math.round(this.mpUsed),
-      mpPenalty,
+      missionElapsedSec: this.missionElapsedSec,
+      kills: this.player.kills,
+      npcs: this.npcs,
+      hitCount: this.hitCount,
       alertsTriggered: this.alertsTriggered,
-      alertPenalty,
-      dialogueBonus,
+      shotsFired: this.shotsFired,
+      usedNonMeleeWeapon: this.usedNonMeleeWeapon,
+      dialogueBonusEarned: this.dialogueBonusEarned,
       dialoguesCollected: this.dialoguesCollected,
       dialogueTotal: this.dialogueTotal,
+      damageTaken: this.damageTaken,
+      mpUsed: this.mpUsed,
       npcKills: this.npcKills,
-      npcKillPenalty,
-      achievedAt: new Date().toISOString(),
-    };
+    });
   }
 
   private completeMissionVictory(message: string): void {
@@ -3475,7 +3918,13 @@ export class GameEngine {
       `S${this.currentStageId} score=${score.totalScore} rank=${score.rank} kills=${this.player.kills}`,
       0.01
     );
-    const earnedHp = this.testRangeConfig ? 0 : this.missionMaxHpPickups;
+    const dropHp = this.testRangeConfig ? 0 : this.missionMaxHpPickups;
+    const scoreHp = this.testRangeConfig
+      ? 0
+      : score.totalScore > 0
+      ? Math.floor(score.totalScore / 1000)
+      : 0;
+    const earnedHp = dropHp + scoreHp;
     this.missionMaxHpPickups = 0;
     this.phase = 'VICTORY';
     this.onMissionEnd?.({
@@ -3485,8 +3934,14 @@ export class GameEngine {
       entries: this.missionLoot.map((m) => ({ ...m, recovered: true })),
       score,
       maxHpBonusEarned: earnedHp,
+      maxHpBonusFromDrop: dropHp,
+      maxHpBonusFromScore: scoreHp,
     });
-    this.setNote(`${message}（ランク ${score.rank} / ${score.totalScore}pt）`);
+    this.setNote(
+      `${message}（ランク ${score.rank} / ${score.totalScore}pt${
+        scoreHp > 0 ? ` / スコア報酬 HP+${scoreHp}` : ''
+      }）`
+    );
     this.emitHud();
   }
 
@@ -3767,6 +4222,7 @@ export class GameEngine {
           };
           this.activeNpcLineTimer = 5.0;
         }
+        npc.spoken = true;
         if (dist <= closestSpeakDist) {
           closestSpeakDist = dist;
           closestSpeakNpc = npc;
@@ -4081,11 +4537,12 @@ export class GameEngine {
         }
       }
 
-      // Check cone detection
+      // Check cone detection (or Tank shield-charge aggro taunt pull!)
+      const shieldTaunt = this.isChargingShield() && distToPlayer <= SHIELD_AGGRO_RANGE;
       const seesPlayer = this.isPlayerInCone(e);
 
       if (e.state === 'idle') {
-        if (seesPlayer) {
+        if (seesPlayer || shieldTaunt) {
           if (e.homeLayer === 'underground' && !e.discovered) {
             // First discovery MUST be an ambush with >=2.0s (2.2s) warning!
             const tx = Math.max(2, Math.min(MAP_SIZE - 3, Math.floor(e.x)));
@@ -4128,10 +4585,12 @@ export class GameEngine {
             e.ambushCellY = ty;
             e.discovered = true;
             this.verification.ambushWarningsTriggered++;
+            this.alertsTriggered++;
             soundFX.ambushWarning();
           } else {
             e.state = 'chase';
             e.outOfSightTimer = 0;
+            this.alertsTriggered++;
           }
         } else if (!e.isTurning) {
           // Finished turning toward blind-spot shooter; if not in cone, go back to idle
@@ -4167,7 +4626,7 @@ export class GameEngine {
           this.phaseKind === 'assault_timed_wave' ||
           e.coneRange >= 100;
         // Track whether player is still inside cone or close engagement range
-        if (seesPlayer || isAssaultChase) {
+        if (seesPlayer || isAssaultChase || shieldTaunt) {
           e.outOfSightTimer = 0;
         } else {
           e.outOfSightTimer += dt;
@@ -4197,9 +4656,10 @@ export class GameEngine {
         }
 
         // Defense enemy priority:
-        // If server is closer than player -> rush to CONTACT server (no firing at server)
-        // If player is closer -> engage & attack player with weapon
+        // Tank shield-charge overrides server rush so enemies aggressively target the player!
+        // Otherwise: if server is closer than player -> rush to CONTACT server.
         if (
+          !shieldTaunt &&
           this.phaseKind === 'defense' &&
           this.dataServer &&
           !this.dataServer.completed &&
@@ -4267,7 +4727,10 @@ export class GameEngine {
               this.fireEnemyBullet(e, angToP, dmg, SPEEDS.ENEMY_BULLET, false);
             }
             e.attackCooldown = e.attackInterval;
-          } else if (distToPlayer <= e.radius + this.player.radius + 0.45) {
+          } else if (
+            distToPlayer <= e.radius + this.player.radius + 0.45 &&
+            !(this.player.isFlying && e.homeLayer === 'ground')
+          ) {
             this.damagePlayer(dmg, e.x, e.y, false);
             e.attackCooldown = e.attackInterval;
           }
@@ -4276,7 +4739,7 @@ export class GameEngine {
       }
 
       if (e.state === 'return') {
-        if (seesPlayer) {
+        if (seesPlayer || shieldTaunt) {
           e.state = 'chase';
           e.outOfSightTimer = 0;
           if (e.homeLayer === 'underground') {
@@ -4417,19 +4880,32 @@ export class GameEngine {
         mult *= 1 - armor.frontResistPct / 100;
       }
     }
+    let shieldGuarded = false;
+    if (!labelOverride && this.isChargingShield()) {
+      const angToAttacker = Math.atan2(fromY - this.player.y, fromX - this.player.x);
+      if (Math.abs(angleDiff(this.player.angle, angToAttacker)) <= Math.PI / 2.1) {
+        mult *= 0.35; // 65% frontal damage reduction while charging shield
+        shieldGuarded = true;
+      }
+    }
     const armorResearchPct = Math.min(80, getResearchBonusPct(this.profile.ownedArmors[armor.id] || 0));
     mult *= 1 - armorResearchPct / 100;
     const finalDmg = Math.max(1, Math.round(dmg * mult));
 
     this.player.hp = Math.max(0, this.player.hp - finalDmg);
     this.damageTaken += finalDmg;
+    this.hitCount++;
     this.player.invulnTimer = 0.35;
     soundFX.playerHurt();
     this.hitMarkers.push({
       x: this.player.x,
       y: this.player.y - 0.5,
-      text: labelOverride ? `${labelOverride} -${finalDmg}` : `-${finalDmg}`,
-      color: labelOverride ? '#ea580c' : '#dc2626',
+      text: labelOverride
+        ? `${labelOverride} -${finalDmg}`
+        : shieldGuarded
+        ? `ガード -${finalDmg}`
+        : `-${finalDmg}`,
+      color: labelOverride ? '#ea580c' : shieldGuarded ? '#0284c7' : '#dc2626',
       life: 0.65,
       maxLife: 0.65,
     });
@@ -4828,7 +5304,12 @@ export class GameEngine {
         magLeft: s.magLeft,
         magSize: def.magSize,
         reloadLeft: Number(s.reloadLeft.toFixed(1)),
-        reloadTime: def.reloadTime,
+        reloadTime:
+          def.reloadTime > 0
+            ? def.reloadTime
+            : isWireArchetype(def.archetype)
+            ? 2.25
+            : 0,
         usesLeft: s.usesLeft,
         maxUses: def.maxUses,
         mpCost: def.mpCost,
@@ -4836,9 +5317,15 @@ export class GameEngine {
       };
     });
 
+    const effChargeT =
+      this.profile.bodyClass === 'thief'
+        ? this.thiefDashMaxSec
+        : this.profile.bodyClass === 'witch' && isMagicArchetype(weapon.archetype)
+        ? WITCH_FLIGHT_CONFIG.maxFlightSec
+        : weapon.chargeTime;
     const chargeRatio =
-      this.isCharging && weapon.chargeTime > 0
-        ? Math.min(1, this.chargeElapsed / weapon.chargeTime)
+      this.isCharging && effChargeT > 0
+        ? Math.min(1, this.chargeElapsed / effChargeT)
         : 0;
 
     this.onHudUpdate({
@@ -4852,6 +5339,10 @@ export class GameEngine {
       maxStamina: Math.round(this.player.maxStamina),
       isFlying: this.player.isFlying,
       isDashing: this.player.isDashing,
+      mpExhausted: this.mpExhausted,
+      staminaExhausted: this.staminaExhausted,
+      onLowWallPerch: this.onLowWallPerch,
+      flightPhase: this.witchFlightPhase,
       bodyClass: this.profile.bodyClass,
       totalWeight: weightStats.totalWeight,
       weightLimit: weightStats.weightLimit,
@@ -5754,6 +6245,30 @@ export class GameEngine {
         ctx.moveTo(px, py);
         ctx.lineTo(px + Math.cos(bladeAng) * rPx, py + Math.sin(bladeAng) * rPx);
         ctx.stroke();
+      } else if (s.kind === 'shield_wave') {
+        const px = originX + (s.followPlayer ? this.player.x : s.x) * cellPx;
+        const py = originY + (s.followPlayer ? this.player.y : s.y) * cellPx;
+        const progress = 1 - alpha;
+        const depthPx = Math.max(8, s.range * cellPx);
+        const widthPx = Math.max(16, (s.width || 2.4) * cellPx);
+        const pushOffset = progress * cellPx * 0.28;
+        ctx.translate(px, py);
+        ctx.rotate(s.angle);
+        // Filled pushing rectangle attached to the front of the player unit
+        const grad = ctx.createLinearGradient(0, 0, pushOffset + depthPx, 0);
+        grad.addColorStop(0, 'rgba(56, 189, 248, 0.25)');
+        grad.addColorStop(0.7, 'rgba(14, 165, 233, 0.55)');
+        grad.addColorStop(1, 'rgba(224, 242, 254, 0.92)');
+        ctx.globalAlpha = alpha * 0.78;
+        ctx.fillStyle = grad;
+        ctx.fillRect(pushOffset, -widthPx * 0.5, depthPx, widthPx);
+        // Crisp outer rim + bright leading push edge
+        ctx.globalAlpha = alpha * 0.95;
+        ctx.strokeStyle = '#0284c7';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(pushOffset, -widthPx * 0.5, depthPx, widthPx);
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillRect(pushOffset + depthPx - 4, -widthPx * 0.5, 4, widthPx);
       } else {
         ctx.globalAlpha = alpha * 0.7;
         ctx.strokeStyle = getElementColor(s.element);
@@ -5770,6 +6285,18 @@ export class GameEngine {
       const sx = originX + p.x * cellPx;
       const sy = originY + p.y * cellPx;
       const r = Math.max(3, p.radius * cellPx);
+      if (p.kind === 'laser_zone') {
+        const ang = Math.atan2(p.vy, p.vx);
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#e879f9';
+        ctx.fillRect(-r * 2.4, -r * 0.65, r * 3.8, r * 1.3);
+        ctx.fillStyle = '#fdf4ff';
+        ctx.fillRect(-r * 1.2, -r * 0.3, r * 2.4, r * 0.6);
+        ctx.restore();
+        continue;
+      }
       ctx.fillStyle = p.isBoss
         ? '#dc2626'
         : p.kind === 'flame'
@@ -6016,20 +6543,31 @@ export class GameEngine {
     const sy = originY + this.player.y * cellPx;
     const weapon = this.getActiveWeapon();
 
-    // Subtle range guide ring (Handgun = 3m = 3 cells!)
+    // Subtle range guide (Shield shows frontal pushing rectangle; other weapons show circle)
     ctx.save();
-    ctx.strokeStyle =
-      this.player.ammoElement === 'blue'
-        ? 'rgba(37, 99, 235, 0.25)'
-        : this.player.ammoElement === 'yellow'
-        ? 'rgba(202, 138, 4, 0.30)'
-        : 'rgba(17, 24, 39, 0.18)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.arc(sx, sy, weapon.range * cellPx, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (weapon.archetype === 'shield') {
+      const spec = getShieldVariantSpec(weapon.variantIndex);
+      ctx.translate(sx, sy);
+      ctx.rotate(this.player.angle);
+      ctx.strokeStyle = 'rgba(2, 132, 199, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(0, -spec.width * 0.5 * cellPx, spec.depth * cellPx, spec.width * cellPx);
+      ctx.setLineDash([]);
+    } else {
+      ctx.strokeStyle =
+        this.player.ammoElement === 'blue'
+          ? 'rgba(37, 99, 235, 0.25)'
+          : this.player.ammoElement === 'yellow'
+          ? 'rgba(202, 138, 4, 0.30)'
+          : 'rgba(17, 24, 39, 0.18)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, weapon.range * cellPx, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     ctx.restore();
 
     ctx.save();
@@ -6068,21 +6606,40 @@ export class GameEngine {
 
     ctx.rotate(this.player.angle);
     const sz = cellPx * 0.36;
-    // Player triangle turns blue while flying (飛翔時は青色)
-    ctx.fillStyle = this.player.isFlying ? '#2563eb' : '#09090b';
-    ctx.beginPath();
-    ctx.moveTo(sz, 0);
-    ctx.lineTo(-sz * 0.78, -sz * 0.72);
-    ctx.lineTo(-sz * 0.45, 0);
-    ctx.lineTo(-sz * 0.78, sz * 0.72);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    if (this.config.visualStyle === 'pixel') {
+      const spriteDef = PLAYER_PIXEL_SPRITES[this.profile.bodyClass];
+      drawPixelSprite(
+        ctx,
+        spriteDef,
+        0,
+        0,
+        cellPx * 0.92,
+        0,
+        this.player.isFlying ? 'fly' : 'gnd',
+        this.player.isFlying ? { K: '#1e3a8a' } : undefined
+      );
+    } else {
+      // Player triangle turns blue while flying (飛翔時は青色)
+      ctx.fillStyle = this.player.isFlying ? '#2563eb' : '#09090b';
+      ctx.beginPath();
+      ctx.moveTo(sz, 0);
+      ctx.lineTo(-sz * 0.78, -sz * 0.72);
+      ctx.lineTo(-sz * 0.45, 0);
+      ctx.lineTo(-sz * 0.78, sz * 0.72);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
 
-    // Small nose tip showing current ammo element color (magenta when elementless magic)
-    const accentColor = weapon.elementless ? '#c026d3' : getElementColor(this.player.ammoElement);
+    // Small nose tip showing current ammo element color (Witch MP warning overrides held weapon color)
+    const witchWarnColor =
+      this.profile.bodyClass === 'witch'
+        ? getWitchWeaponWarningColor(this.player.mp, this.player.maxMp, this.mpExhausted)
+        : null;
+    const accentColor =
+      witchWarnColor || (weapon.elementless ? '#c026d3' : getElementColor(this.player.ammoElement));
     ctx.fillStyle = accentColor;
     ctx.fillRect(sz * 0.55, -2, 4, 4);
 
@@ -6104,8 +6661,14 @@ export class GameEngine {
     ctx.restore();
 
     // Charge gauge ring & preview range/AoE when holding a chargeable weapon!
-    if (this.isCharging && weapon.chargeTime > 0) {
-      const ratio = Math.min(1, this.chargeElapsed / weapon.chargeTime);
+    const drawEffChargeT =
+      this.profile.bodyClass === 'thief'
+        ? this.thiefDashMaxSec
+        : this.profile.bodyClass === 'witch' && isMagicArchetype(weapon.archetype)
+        ? WITCH_FLIGHT_CONFIG.maxFlightSec
+        : weapon.chargeTime;
+    if (this.isCharging && drawEffChargeT > 0) {
+      const ratio = Math.min(1, this.chargeElapsed / drawEffChargeT);
       ctx.save();
       ctx.strokeStyle = ratio >= 1 ? '#f59e0b' : '#c026d3';
       ctx.lineWidth = 2.6;
@@ -6131,6 +6694,62 @@ export class GameEngine {
         ctx.rotate(this.player.angle);
         ctx.fillStyle = `rgba(192, 38, 211, ${0.12 + ratio * 0.16})`;
         ctx.fillRect(0, -previewW / 2, previewRange * cellPx, previewW);
+      } else if (weapon.archetype === 'shield') {
+        const spec = getShieldVariantSpec(weapon.variantIndex);
+        const previewW = spec.width * (1 + ratio * 0.18) * cellPx;
+        const previewD = spec.depth * (1 + ratio * 0.15) * cellPx;
+        const bashPreview = Math.min(1.0, spec.maxBashDist * ratio) * cellPx;
+        // Expanding aggro/taunt pulse ring while holding shield charge
+        const heldSec = this.shieldChargeHoldSec;
+        const holdRemainRatio = Math.max(0, 1 - heldSec / SHIELD_MAX_CHARGE_HOLD_SEC);
+        const isLongHold = heldSec >= SHIELD_LONG_CHARGE_THRESHOLD_SEC;
+        const isNearCap = heldSec >= SHIELD_MAX_CHARGE_HOLD_SEC - 2.0;
+        const pulsePhase = (performance.now() * 0.0022) % 1;
+        ctx.strokeStyle = isNearCap
+          ? `rgba(239, 68, 68, ${0.58 * (1 - pulsePhase)})`
+          : isLongHold
+          ? `rgba(245, 158, 11, ${0.52 * (1 - pulsePhase)})`
+          : `rgba(14, 165, 233, ${0.52 * (1 - pulsePhase)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, cellPx * (0.7 + pulsePhase * 2.8), 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Outer remaining hold-time ring (max 10s, turns amber >=3s, red >=8s)
+        ctx.strokeStyle = isNearCap ? '#ef4444' : isLongHold ? '#f59e0b' : '#38bdf8';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(
+          sx,
+          sy,
+          cellPx * 0.84,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * holdRemainRatio
+        );
+        ctx.stroke();
+
+        // Glowing frontal guard slab + bash travel preview
+        ctx.translate(sx, sy);
+        ctx.rotate(this.player.angle);
+        if (bashPreview > 2) {
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(bashPreview, -previewW / 2, previewD, previewW);
+          ctx.setLineDash([]);
+        }
+        ctx.fillStyle = isNearCap
+          ? `rgba(239, 68, 68, ${0.24 + ratio * 0.22})`
+          : isLongHold
+          ? `rgba(245, 158, 11, ${0.22 + ratio * 0.2})`
+          : `rgba(14, 165, 233, ${0.24 + ratio * 0.22})`;
+        ctx.fillRect(0, -previewW / 2, previewD, previewW);
+        ctx.strokeStyle = isNearCap ? '#dc2626' : isLongHold || ratio >= 1 ? '#f59e0b' : '#0284c7';
+        ctx.lineWidth = 2.8;
+        ctx.strokeRect(0, -previewW / 2, previewD, previewW);
+        // Thick bright frontal guard face bar
+        ctx.fillStyle = isNearCap ? '#fecaca' : ratio >= 1 ? '#fef08a' : '#e0f2fe';
+        ctx.fillRect(previewD - 4, -previewW / 2, 4, previewW);
       }
       ctx.restore();
     }
@@ -6143,7 +6762,7 @@ export class GameEngine {
     originY: number,
     cellPx: number
   ): void {
-    if (e.coneRange <= 0) return;
+    if (this.phaseKind === 'defense' || e.coneRange <= 0 || e.coneRange >= 100) return;
     const sx = originX + e.x * cellPx;
     const sy = originY + e.y * cellPx;
     const r = e.coneRange * cellPx;
@@ -6276,7 +6895,21 @@ export class GameEngine {
     ctx.strokeStyle = colors.stroke;
     ctx.lineWidth = e.role === 'boss' ? 2.5 : 1.5;
 
-    if (e.role === 'normal') {
+    const spriteDef = this.config.visualStyle === 'pixel' ? ENEMY_PIXEL_SPRITES[e.role] : undefined;
+    if (spriteDef) {
+      const tintKey = e.hitFlash > 0 ? 'hit' : `${e.homeLayer}:${e.currentLayer}`;
+      const palOv: Record<string, string> | undefined =
+        e.hitFlash > 0
+          ? { B: '#ef4444', D: '#ef4444', M: '#ef4444', R: '#ef4444' }
+          : e.homeLayer === 'air'
+          ? { K: '#1e3a8a', B: '#2563eb', D: '#1d4ed8' }
+          : e.homeLayer === 'underground'
+          ? e.currentLayer === 'ground' && e.state !== 'return'
+            ? { K: '#713f12', B: '#eab308', D: '#ca8a04' }
+            : { K: '#451a03', B: '#78350f', D: '#92400e' }
+          : undefined;
+      drawPixelSprite(ctx, spriteDef, 0, 0, Math.max(14, r * 2.15), 0, tintKey, palOv);
+    } else if (e.role === 'normal') {
       // Pixel-ish rounded diamond/square body + directional nose
       ctx.fillRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);
       ctx.strokeRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);

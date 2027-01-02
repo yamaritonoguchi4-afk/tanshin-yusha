@@ -174,6 +174,13 @@ export function WeaponIconSvg({
           <circle cx="17" cy="12" r="1.9" fill="#fdf4ff" />
         </>
       )}
+      {iconType === 'magic_wings' && (
+        <>
+          <polygon points="10,12 3,4 15,9" fill="#a21caf" />
+          <polygon points="10,12 3,20 15,15" fill="#a21caf" />
+          <polygon points="11,12 21,8 21,16" fill="#f5d0fe" stroke="#e879f9" strokeWidth="1" />
+        </>
+      )}
     </svg>
   );
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Play, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { deleteCustomMap, getCustomMap, saveCustomMap } from '../game/editorStore';
-import { generateAntNestWorld } from '../game/mapGen';
+import { generateAntNestWorld, getEffectiveRoleStats } from '../game/mapGen';
 import { getStageIntel } from '../game/regions';
 import {
   CustomMapData,
@@ -163,6 +163,12 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
       setHighWalls(new Set(saved.highWalls || []));
       const eMap = new Map<number, CustomMapEntity>();
       for (const ent of saved.entities) {
+        if (
+          stageInfo.phase === 'defense' &&
+          (ent.role === 'gun' || ent.homeLayer === 'air' || getEffectiveRoleStats(ent.role).coneRange > 0)
+        ) {
+          continue;
+        }
         const gx = Math.floor(ent.x);
         const gy = Math.floor(ent.y);
         eMap.set(gy * MAP_SIZE + gx, ent);
@@ -541,7 +547,13 @@ export function MapEditor({ onTestPlayStage }: MapEditorProps) {
             typeof ent.x === 'number' &&
             typeof ent.y === 'number' &&
             typeof ent.role === 'string' &&
-            typeof ent.homeLayer === 'string'
+            typeof ent.homeLayer === 'string' &&
+            !(
+              stageInfo.phase === 'defense' &&
+              (ent.role === 'gun' ||
+                ent.homeLayer === 'air' ||
+                getEffectiveRoleStats(ent.role).coneRange > 0)
+            )
         ),
         updatedAt: new Date().toISOString(),
       };

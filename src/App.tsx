@@ -6,6 +6,7 @@ import { EnemyEditor } from './components/EnemyEditor';
 import { HandoffPromptPanel } from './components/HandoffPromptPanel';
 import { MapEditor } from './components/MapEditor';
 import { MenuModal, MenuTab } from './components/MenuModal';
+import { PixelPortrait } from './components/PixelPortrait';
 import { detectDevicePlatform, shouldShowTouchControls, TouchControls } from './components/TouchControls';
 import { WeaponEditor } from './components/WeaponEditor';
 import { WeaponIconSvg } from './components/WeaponIconSvg';
@@ -23,6 +24,7 @@ import {
 } from './game/cryptoSave';
 import { bgmFX } from './game/bgm';
 import { GameEngine } from './game/engine';
+import { inferOperatorMood } from './game/pixelSprites';
 import { isStageUnlocked } from './game/mapGen';
 import {
   createDefaultProfile,
@@ -1097,63 +1099,40 @@ export default function App() {
             </div>
           )}
 
-          {/* Full resident dialogue / death last-words subtitle (non-blocking) */}
-          {hud.phase === 'PLAYING' && hud.activeNpcLine && (
-            <div
-              className={`pointer-events-none absolute bottom-3 left-1/2 z-20 w-[min(92vw,34rem)] -translate-x-1/2 rounded-md border px-3.5 py-2 shadow-md backdrop-blur-[1px] ${
-                hud.activeNpcLine.isDeath
-                  ? 'border-red-400 bg-red-950/92 text-red-50'
-                  : hud.activeNpcLine.bonusPoints
-                  ? 'border-amber-400 bg-amber-50/95 text-slate-900'
-                  : 'border-slate-300 bg-white/94 text-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 text-[10px] font-semibold">
-                <span className={hud.activeNpcLine.isDeath ? 'text-red-200' : 'text-slate-600'}>
-                  {hud.activeNpcLine.label}
-                  {hud.activeNpcLine.isDeath && (
-                    <span className="ml-1.5 rounded bg-red-700 px-1.5 py-0.5 font-mono text-[9px] text-white">
-                      死亡 -600pt
-                    </span>
-                  )}
-                  {hud.activeNpcLine.justCollected && hud.activeNpcLine.bonusPoints && (
-                    <span className="ml-1.5 rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[9px] text-slate-950">
-                      +{hud.activeNpcLine.bonusPoints}pt
-                    </span>
-                  )}
-                </span>
-              </div>
-              <p className="mt-0.5 text-xs leading-relaxed">
-                「{hud.activeNpcLine.text}」
-              </p>
-            </div>
-          )}
-
-          {/* Subtle non-blocking Operator Callout strip (no bright green frame blocking gameplay) */}
+          {/* Subtle non-blocking Operator Callout strip with Famicom-style pixel portrait */}
           {hud.phase === 'PLAYING' && hud.operatorCallout && (
             <div
-              className={`pointer-events-none absolute top-14 left-3 max-w-[260px] rounded border px-2.5 py-1.5 transition-opacity duration-300 ${
+              className={`pointer-events-none absolute top-14 left-3 max-w-[300px] rounded border px-2 py-1.5 transition-opacity duration-300 ${
                 hud.operatorCallout.speaker === 'human'
-                  ? 'border-amber-300/70 bg-amber-50/80 text-slate-800'
-                  : 'border-slate-400/50 bg-slate-900/72 text-slate-100'
+                  ? 'border-amber-300/70 bg-amber-50/88 text-slate-800'
+                  : 'border-slate-400/50 bg-slate-900/80 text-slate-100'
               }`}
               style={{
-                opacity: Math.min(0.92, Math.max(0, hud.operatorCallout.life / 0.8)),
+                opacity: Math.min(0.95, Math.max(0, hud.operatorCallout.life / 0.8)),
               }}
             >
-              <div className="flex items-center justify-between gap-2 text-[9px] font-semibold tracking-wide opacity-80">
-                <span>{hud.operatorCallout.speakerLabel}</span>
-                <span className="font-mono">
-                  {hud.operatorCallout.tag === 'warn'
-                    ? 'WARN'
-                    : hud.operatorCallout.tag === 'boss_taunt' || hud.operatorCallout.tag === 'boss_equip_react'
-                    ? 'BOSS'
-                    : hud.operatorCallout.tag === 'layer'
-                    ? 'LAYER'
-                    : 'COMM'}
-                </span>
+              <div className="flex items-start gap-2">
+                <PixelPortrait
+                  speaker={hud.operatorCallout.speaker === 'human' ? 'human' : 'os_ai'}
+                  mood={inferOperatorMood(hud.operatorCallout.tag)}
+                  size={34}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2 text-[9px] font-semibold tracking-wide opacity-80">
+                    <span className="truncate">{hud.operatorCallout.speakerLabel}</span>
+                    <span className="font-mono shrink-0">
+                      {hud.operatorCallout.tag === 'warn'
+                        ? 'WARN'
+                        : hud.operatorCallout.tag === 'boss_taunt' || hud.operatorCallout.tag === 'boss_equip_react'
+                        ? 'BOSS'
+                        : hud.operatorCallout.tag === 'layer'
+                        ? 'LAYER'
+                        : 'COMM'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug">{hud.operatorCallout.text}</div>
+                </div>
               </div>
-              <div className="mt-0.5 text-[11px] leading-snug">{hud.operatorCallout.text}</div>
             </div>
           )}
 
@@ -1215,7 +1194,17 @@ export default function App() {
                     </span>
                     <span className="text-slate-300" aria-hidden="true">·</span>
                     <span className={`font-semibold shrink-0 ${hud.isFlying ? 'text-blue-700' : 'text-slate-600'}`}>
-                      {hud.playerLayer === 'ground' ? (hud.isFlying ? '飛翔' : '地上') : '地中'}
+                      {hud.playerLayer === 'ground'
+                        ? hud.onLowWallPerch
+                          ? '飛翔(壁上)'
+                          : hud.flightPhase === 'takeoff'
+                          ? '離陸'
+                          : hud.flightPhase === 'landing'
+                          ? '着地'
+                          : hud.isFlying
+                          ? '飛翔'
+                          : '地上'
+                        : '地中'}
                     </span>
                     {hud.overweightRatio > 0 && (
                       <span className="rounded bg-red-100 px-1 py-0.5 font-mono text-[10px] font-bold text-red-700 shrink-0">
@@ -1245,42 +1234,59 @@ export default function App() {
                 </div>
 
                 {/* MP Bar (Witch) */}
-                {hud.maxMp > 0 && (
-                  <div className="mt-1 flex items-center gap-2">
-                    <span className="w-6 font-mono text-[10px] font-bold text-blue-700">MP</span>
-                    <div className="h-2 flex-1 overflow-hidden rounded-sm bg-slate-200">
-                      <div
-                        className="h-full bg-blue-600 transition-[width] duration-75"
-                        style={{ width: `${mpPct}%` }}
-                      />
+                {hud.maxMp > 0 && (() => {
+                  const mpWarnRed = Boolean(hud.mpExhausted) || mpPct < 20;
+                  const mpWarnYellow = !mpWarnRed && mpPct < 50;
+                  return (
+                    <div className="mt-1 flex items-center gap-2">
+                      <span className={`w-6 font-mono text-[10px] font-bold ${mpWarnRed ? 'text-red-700' : mpWarnYellow ? 'text-amber-600' : 'text-blue-700'}`}>MP</span>
+                      <div className="h-2 flex-1 overflow-hidden rounded-sm bg-slate-200">
+                        <div
+                          className={`h-full transition-[width] duration-75 ${mpWarnRed ? 'bg-red-600' : mpWarnYellow ? 'bg-yellow-500' : 'bg-blue-600'}`}
+                          style={{ width: `${mpPct}%` }}
+                        />
+                      </div>
+                      <span className={`w-16 text-right font-mono text-[10px] font-semibold tabular-nums ${mpWarnRed ? 'text-red-700' : mpWarnYellow ? 'text-amber-700' : 'text-blue-800'}`}>
+                        {hud.mpExhausted ? '全快待ち' : `${hud.mp}/${hud.maxMp}`}
+                      </span>
                     </div>
-                    <span className="w-16 text-right font-mono text-[10px] font-semibold text-blue-800 tabular-nums">
-                      {hud.mp}/{hud.maxMp}
-                    </span>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* ST Bar (Thief / Stamina classes) */}
                 {hud.maxStamina > 0 && (
                   <div className="mt-1 flex items-center gap-2">
-                    <span className="w-6 font-mono text-[10px] font-bold text-amber-800">ST</span>
+                    <span className={`w-6 font-mono text-[10px] font-bold ${hud.staminaExhausted ? 'text-red-700' : 'text-amber-800'}`}>ST</span>
                     <div className="h-2 flex-1 overflow-hidden rounded-sm bg-slate-200">
                       <div
-                        className="h-full bg-amber-500 transition-[width] duration-75"
+                        className={`h-full transition-[width] duration-75 ${hud.staminaExhausted ? 'bg-red-600' : 'bg-amber-500'}`}
                         style={{ width: `${stPct}%` }}
                       />
                     </div>
-                    <span className="w-16 text-right font-mono text-[10px] font-semibold text-amber-900 tabular-nums">
-                      {hud.stamina}/{hud.maxStamina}
+                    <span className={`w-16 text-right font-mono text-[10px] font-semibold tabular-nums ${hud.staminaExhausted ? 'text-red-700' : 'text-amber-900'}`}>
+                      {hud.staminaExhausted ? '全快待ち' : `${hud.stamina}/${hud.maxStamina}`}
                     </span>
                   </div>
                 )}
 
                 {/* Active Weapon Readout */}
+                {(() => {
+                  const witchWarnColor =
+                    hud.bodyClass === 'witch' && hud.maxMp > 0
+                      ? hud.mpExhausted || mpPct < 20
+                        ? '#dc2626'
+                        : mpPct < 50
+                        ? '#eab308'
+                        : undefined
+                      : undefined;
+                  return (
                 <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-200/80 pt-1 text-[11px]">
-                  <span className="inline-flex min-w-0 items-center gap-1 font-semibold text-slate-900">
+                  <span
+                    className="inline-flex min-w-0 items-center gap-1 font-semibold text-slate-900"
+                    style={witchWarnColor ? { color: witchWarnColor } : undefined}
+                  >
                     {hud.activeWeaponIcon && (
-                      <WeaponIconSvg iconType={hud.activeWeaponIcon} size={14} />
+                      <WeaponIconSvg iconType={hud.activeWeaponIcon} size={14} accent={witchWarnColor} />
                     )}
                     <span className="truncate">{hud.activeWeaponName}</span>
                   </span>
@@ -1290,11 +1296,20 @@ export default function App() {
                         溜め {Math.round((hud.chargeRatio || 0) * 100)}%
                       </span>
                     )}
-                    {activeSlot && activeSlot.reloadLeft > 0 ? (
-                      <span className="rounded bg-amber-100 px-1 font-bold text-amber-900">
-                        リロード {activeSlot.reloadLeft}s
-                      </span>
-                    ) : activeSlot && activeSlot.magSize > 0 ? (
+                    {activeSlot && activeSlot.reloadLeft > 0 ? (() => {
+                      const total = Math.max(activeSlot.reloadTime || 0, activeSlot.reloadLeft, 0.1);
+                      const pct = Math.max(0, Math.min(100, (1 - activeSlot.reloadLeft / total) * 100));
+                      return (
+                        <span className="relative overflow-hidden rounded border border-amber-500 bg-amber-50 px-1.5 py-0.5 font-bold text-amber-950">
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-y-0 left-0 bg-amber-400/55 transition-[width] duration-75"
+                            style={{ width: `${pct}%` }}
+                          />
+                          <span className="relative z-10">リロード {activeSlot.reloadLeft}s</span>
+                        </span>
+                      );
+                    })() : activeSlot && activeSlot.magSize > 0 ? (
                       <span className="font-semibold">
                         [{activeSlot.magLeft}/{activeSlot.magSize}]
                       </span>
@@ -1304,35 +1319,59 @@ export default function App() {
                     </span>
                   </span>
                 </div>
+                  );
+                })()}
               </div>
 
               {hud.weaponSlots.length > 0 && (
                 <div className="pointer-events-auto flex flex-wrap items-center gap-1 max-w-xl">
-                  {hud.weaponSlots.map((slot, idx) => (
-                    <button
-                      key={`${slot.weaponId}-${idx}`}
-                      type="button"
-                      onClick={() => engineRef.current?.selectWeaponSlot(idx)}
-                      className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-mono shadow-sm transition-colors ${
-                        slot.active
-                          ? 'border-blue-600 bg-blue-600 text-white'
-                          : slot.reloadLeft > 0
-                          ? 'border-amber-400 bg-amber-50/95 text-amber-900'
-                          : 'border-slate-300 bg-white/95 text-slate-800 hover:bg-slate-100'
-                      }`}
-                    >
-                      <WeaponIconSvg iconType={slot.iconType || 'handgun'} size={12} accent={slot.active ? '#ffffff' : '#2563eb'} />
-                      <span>#{idx + 1}</span>
-                      {slot.reloadLeft > 0 ? (
-                        <span className="font-bold">{slot.reloadLeft}s</span>
-                      ) : slot.magSize > 0 ? (
-                        <span>{slot.magLeft}/{slot.magSize}</span>
-                      ) : null}
-                      {slot.usesLeft !== null && slot.usesLeft < 9000 && (
-                        <span className="opacity-80">残{slot.usesLeft}</span>
-                      )}
-                    </button>
-                  ))}
+                  {hud.weaponSlots.map((slot, idx) => {
+                    const isReloading = slot.reloadLeft > 0;
+                    const reloadTotal = Math.max(slot.reloadTime || 0, slot.reloadLeft, 0.1);
+                    const reloadPct = isReloading
+                      ? Math.max(0, Math.min(100, (1 - slot.reloadLeft / reloadTotal) * 100))
+                      : 0;
+                    return (
+                      <button
+                        key={`${slot.weaponId}-${idx}`}
+                        type="button"
+                        onClick={() => engineRef.current?.selectWeaponSlot(idx)}
+                        className={`relative overflow-hidden inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-mono shadow-sm transition-colors ${
+                          isReloading
+                            ? slot.active
+                              ? 'border-2 border-amber-500 bg-amber-50/95 text-amber-950 ring-1 ring-blue-500/70'
+                              : 'border-2 border-amber-500 bg-amber-50/95 text-amber-950 hover:bg-amber-100/90'
+                            : slot.active
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-300 bg-white/95 text-slate-800 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isReloading && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-y-0 left-0 bg-amber-400/55 transition-[width] duration-75"
+                            style={{ width: `${reloadPct}%` }}
+                          />
+                        )}
+                        <span className="relative z-10 inline-flex items-center gap-1">
+                          <WeaponIconSvg
+                            iconType={slot.iconType || 'handgun'}
+                            size={12}
+                            accent={isReloading ? '#d97706' : slot.active ? '#ffffff' : '#2563eb'}
+                          />
+                          <span>#{idx + 1}</span>
+                          {isReloading ? (
+                            <span className="font-bold">{slot.reloadLeft}s</span>
+                          ) : slot.magSize > 0 ? (
+                            <span>{slot.magLeft}/{slot.magSize}</span>
+                          ) : null}
+                          {slot.usesLeft !== null && slot.usesLeft < 9000 && (
+                            <span className="opacity-80">残{slot.usesLeft}</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1636,27 +1675,56 @@ export default function App() {
                     </div>
                     <div className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[11px] tabular-nums text-slate-700">
                       <div className="flex justify-between">
-                        <span>タイムボーナス</span>
-                        <span className="text-emerald-700">+{missionResult.score.timeBonus}</span>
+                        <span>クリア基本点</span>
+                        <span className="text-slate-800">+{missionResult.score.baseScore ?? 1000}</span>
                       </div>
-                      {missionResult.score.phaseKind === 'intel' && (
+                      {missionResult.score.phaseKind !== 'defense' && (
                         <div className="flex justify-between">
-                          <span>潜入評価（撃破{missionResult.score.kills}）</span>
-                          <span className="text-cyan-700 font-bold">+{missionResult.score.stealthBonus}</span>
+                          <span>クリア時間報酬</span>
+                          <span className="text-emerald-700">+{missionResult.score.timeBonus}</span>
                         </div>
                       )}
                       {(missionResult.score.dialogueTotal || 0) > 0 && (
                         <div className="flex justify-between">
-                          <span>会話回収 ({missionResult.score.dialoguesCollected || 0}/{missionResult.score.dialogueTotal})</span>
+                          <span>情報NPC ({missionResult.score.dialoguesCollected || 0}/{missionResult.score.dialogueTotal})</span>
                           <span className="text-amber-700 font-bold">+{missionResult.score.dialogueBonus || 0}</span>
                         </div>
                       )}
-                      <div className="flex justify-between">
-                        <span>使用弾数 ({missionResult.score.shotsFired}発)</span>
+                      {missionResult.score.phaseKind === 'intel' && (missionResult.score.residentsTotal || 0) > 0 && (
+                        <div className="flex justify-between">
+                          <span>住民会話</span>
+                          <span className="text-slate-700">
+                            {missionResult.score.residentsSpoken || 0}/{missionResult.score.residentsTotal}人
+                          </span>
+                        </div>
+                      )}
+                      {missionResult.score.missionBonuses && missionResult.score.missionBonuses.length > 0 && (
+                        <div className="col-span-2 mt-1 space-y-1 border-t border-slate-200 pt-1">
+                          <div className="text-[10px] font-bold text-slate-500">ミッションボーナス</div>
+                          {missionResult.score.missionBonuses.map((b, idx) => (
+                            <div
+                              key={`${b.label}-${idx}`}
+                              className={`flex justify-between rounded px-2 py-0.5 ${
+                                b.highlight
+                                  ? 'border border-amber-400 bg-amber-100 text-amber-950 font-black'
+                                  : 'bg-emerald-50 text-emerald-900 font-semibold'
+                              }`}
+                            >
+                              <span>{b.label}</span>
+                              <span>+{b.points.toLocaleString()}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex justify-between mt-1">
+                        <span>攻撃回数 ({missionResult.score.shotsFired}回)</span>
                         <span className="text-rose-700">-{missionResult.score.ammoPenalty}</span>
                       </div>
-                      <div className="flex justify-between">
-                        <span>被ダメージ ({missionResult.score.damageTaken})</span>
+                      <div className="flex justify-between mt-1">
+                        <span>
+                          被ダメージ ({missionResult.score.damageTaken}
+                          {missionResult.score.hitCount !== undefined ? ` / ${missionResult.score.hitCount}回` : ''})
+                        </span>
                         <span className="text-rose-700">-{missionResult.score.damagePenalty}</span>
                       </div>
                       {missionResult.score.mpUsed > 0 && (
@@ -1684,9 +1752,14 @@ export default function App() {
                 )}
 
                 {missionResult && (missionResult.maxHpBonusEarned || 0) > 0 && (
-                  <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-900 flex items-center justify-between">
-                    <span>恒久 最大HPドロップ獲得（全職共通・タンクは×2）</span>
-                    <span className="font-mono text-rose-700">+{missionResult.maxHpBonusEarned}個</span>
+                  <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-900 flex items-center justify-between gap-2">
+                    <span>
+                      恒久 最大HP獲得（全職共通・タンクは×2）
+                      <span className="ml-1.5 font-normal text-[10px] text-rose-700">
+                        ドロップ+{missionResult.maxHpBonusFromDrop || 0} / スコア+{missionResult.maxHpBonusFromScore || 0}
+                      </span>
+                    </span>
+                    <span className="font-mono text-rose-700 shrink-0">+{missionResult.maxHpBonusEarned}</span>
                   </div>
                 )}
                 {missionResult &&

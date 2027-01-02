@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, FileCode2, RefreshCw } from 'lucide-react';
+import { getAudioBudgetStats } from '../game/audioPack';
 import { getAllCustomMaps, getEnemyOverrides, getWeaponOverrides } from '../game/editorStore';
+import { getPixelSpriteBudgetStats } from '../game/pixelSprites';
 import { GameConfig, PlayerProfile } from '../game/types';
 
 interface HandoffPromptPanelProps {
@@ -97,21 +99,32 @@ export const HandoffPromptPanel: React.FC<HandoffPromptPanelProps> = ({
       '- 地中潜伏エネミー2型: 固定トラップ型 / 徘徊奇襲型。土盛り・波紋の予兆を表示し、潜伏中は爆風・範囲攻撃・黄属性・無属性が命中する。',
       '- 索敵・通路: 待機時は2.3〜3.8秒間隔で90°滑らか旋回、死角被弾時は即追跡せず攻撃方向へ旋回。移動セルのみ通路生成（初期0マス）、穴の上でFキーで地下潜入。',
       '',
-      '■ 5. 装備・体クラス・スナイプモード・爆風ルール',
+      '■ 5. 装備・体クラス・攻略知識・一元同期ルール',
+      '- 【重要：没入感ルール】ミッション画面・ブリーフィング・攻略知識の「ステージ攻略」では、設定的な表現やメタ説明を一切出さず、主人公の現場分析やオペレーター報告として描くこと。',
+      '- 【重要：一元同期ルール】仕様・数値を変更した際は、ゲーム画面だけでなく制作者用の「武器・体設定」「敵設定」「マップ設定」、および「攻略知識（説明書・ステージ攻略）」を必ず同時に同期すること（共通定義: src/game/classRules.ts・src/game/guideData.ts）。',
+      '- Shiftキーによる飛翔・ダッシュ発動は廃止。',
       '- 体クラス4職:',
       '  - ナイト（重量20・バランス型・多くの武器種可）',
-      '  - ウィッチ（重量10・MP500／15秒全回復・約5秒飛翔可）',
-      '  - タンク（重量25・HP2倍・正面軽減）',
-      '  - シーフ（重量10・ST100／5秒全回復・ダッシュ+30%）',
-      '- 重量制限を超過した割合に応じて移動速度が低下する。',
-      '- 装備画面のルール: 別クラスの武器・体装備・特殊兵装は非表示。選択中クラスで装備可能な武器種のみアイコン表示。武器は重複・上限なしで重量制限まで装備可（裏でもリロード進行）。「装備中の武器」チップの「× 外す」および一覧側の「-外す」から即座に取り外し可能。',
-      '- 武器カタログ: 21種 × 特徴5種 × 難易度6段階 = 630種（体装備120種／特殊兵装は保留）。マガジン・リロード分離（例: AR 20発/15s）。通常弾数は9000発、超威力枠は10/3/1発。',
-      '- 溜め・右手アイコン: 武器別の溜め（投擲距離・魔法威力/範囲等）に対応し、自機右手に21種の簡易アイコンを表示。',
-      '- スナイパーライフル「スナイプモード」:',
-      '  - 操作: Vキー（コンフィグ変更可）／マウス中クリック／タッチの「ｽﾅｲﾌﾟ」ボタンで切替。別武器へ切り替えると自動解除。',
-      '  - 効果: ズームアウト（0.68×）＋照準方向6.2m先読み、レーザーサイト・スコープ周辺ビネット表示、射程+45%、威力+35%、最大3体貫通、移動速度40%。',
-      '- 爆風自傷・FFルール: プレイヤー爆発物（手榴弾/地雷/ランチャー/追尾ミサイル）は自傷あり。敵の攻撃同士のフレンドリーファイアはなし。',
-      '- 研究・ドロップ・撤退: 同一装備100個ごとに 武器火力+1%／体被ダメ-1%／特殊HP+1%。一般敵はレア度減衰80%、中ボス30%（部位破壊・弱点）、ボス0%（装備2個確定）。弾ドロップは使用回数制限のある武器のみ全回復。撤退時はドロップ個別20%抽選回収。',
+      '  - ウィッチ（重量10・MP600／6秒全回復・魔法［ホウキ／ツバサ］の溜め中に自動飛翔 最大6秒）',
+      '    - 離陸0.5秒・着地0.5秒は地上判定（黒）・速度1.0×⇄2.0×推移。完全飛翔中（青）は地上近接無効・黒壁上へ着地可。',
+      '    - 黒壁上待機中は青扱い。飛翔動作なしでは降りられない（離陸時は0.5秒待機なしで即降下可）。',
+      '    - MP枯渇時は全快までMP消費行動不可。残量50%未満で武器黄色、20%未満/枯渇中で赤色に変化。',
+      '  - タンク（重量25・HP2倍・盾専用・正面軽減・各地区3話防衛戦で主役）',
+      '  - シーフ（重量12・ST100／2秒全回復・どの武器でも溜め中に自動ダッシュ+30%）',
+      '    - 非専用武器のダッシュ時間は一律2.0秒（スナイパーライフルのみ溜め時間準拠）。専用武器は個別のST仕様・枯渇ペナルティを持つ。',
+      '    - ST枯渇時は全快まで溜め不可（通常攻撃は可／鋼線は設置不可）。',
+      '- 武器カタログ: 22種 × 特徴5種 × 難易度6段階 = 660種（体装備120種／特殊兵装は保留）。',
+      '  - 魔法（ホウキ）: 旧「魔法（レーザー）」名称変更。無属性貫通ビーム（ウィッチ専用）。',
+      '  - 魔法（ツバサ）: 新規追加。威力を抑えた散弾型の追尾無属性レーザー（ウィッチ専用）。',
+      '  - スナイパーライフル: ナイト・シーフ専用。溜め時間準拠のスナイプモード維持。',
+      '  - 盾: タンク専用。チャージヘイト＋前方被ダメ65%軽減（最長10秒・3秒以上で再発動1秒待機）。',
+      '- 攻略知識（ロード後ホームの「成績・ランキング」下に配置）:',
+      '  - 1) ステージ攻略: 挑戦可能な最新ステージまでのみ表示。没入感のある分析・通信表現のみ。',
+      '  - 2) 説明書: ア)職業 イ)武器種 ウ)敵の種類（登場済のみ） エ)その他規定。設定と連動。',
+      '- 重量制限超過時は超過割合に応じて移動速度低下。裏スロットでもリロード進行。',
+      '- 爆風自傷・FFルール: プレイヤー爆発物（手榴弾/地雷/ランチャー/追尾ミサイル）は自傷あり。敵同士のFFなし。',
+      '- スコア報酬: クリア時1,000ptごとに恒久HP+1（タンク実質+2／失敗・マイナスは0）。住民全会話+10,000pt等。',
+      '- 研究・ドロップ・撤退: 同一装備100個ごとに 武器火力+1%／体被ダメ-1%／特殊HP+1%。一般敵はレア度減衰80%、中ボス30%、ボス0%（2個確定）。',
       '',
       '■ 6. スマホ・タブレット対応（タッチ操作設定）',
       '- コンフィグ画面にタッチ操作設定セクションとリアルタイム配置プレビューを実装。',
@@ -131,11 +144,17 @@ export const HandoffPromptPanel: React.FC<HandoffPromptPanelProps> = ({
     ];
 
     if (includeEditorState) {
+      const audioStats = getAudioBudgetStats();
+      const spriteStats = getPixelSpriteBudgetStats();
       lines.push(
         '',
-        '■ 8. 現在のセーブ／エディタ参考情報',
+        '■ 8. 軽量モジュール構成・アセット容量目安（現在値）',
+        `- 共通ルール・データ層: src/game/classRules.ts（飛翔/ダッシュ/装備制限）, src/game/guideData.ts（攻略知識・説明書連動）, src/game/engineUtils.ts, src/game/engineCombat.ts（スコア計算）`,
+        `- 軽量拡張レジストリ: src/game/audioPack.ts（Web Audio合成レシピ拡張 / 現在 BGM ${audioStats.bgmTrackCount}曲・SE ${audioStats.seCount}種 ≈ ${(audioStats.estimatedRecipeBytes / 1024).toFixed(1)}KB）`,
+        `- ドット絵・立ち絵層: src/game/pixelSprites.ts + PixelPortrait（ファミコン風インデックス色 / 現在 自機${spriteStats.playerSprites}・敵${spriteStats.enemySprites}・立ち絵${spriteStats.operatorPortraits}表情 ≈ ${(spriteStats.estimatedBytes / 1024).toFixed(1)}KB）。判定は既存の三角/赤ドットを厳守し、コンフィグで「シンプル図形 / ドット絵」切替可能。`,
+        `- UI分離: src/components/hub/HubRankingPanel.tsx, src/components/GuideKnowledgeModal.tsx`,
         `- 現在クラス: ${profile.bodyClass} / 装備武器数: ${profile.equippedWeaponIds.length}本 / 選択ステージ: #${profile.selectedStageId} / クリア済ステージ数: ${profile.clearedStageIds.length}`,
-        `- 現在難易度: ${config.difficultyKey}（修羅倍率設定: ${config.shuraMultiplier}×） / タッチ設定モード: ${config.touchControls?.enabled ?? 'auto'} (${config.touchControls?.preset ?? 'standard'})`,
+        `- 現在難易度: ${config.difficultyKey}（修羅倍率設定: ${config.shuraMultiplier}×） / 表示スタイル: ${config.visualStyle || 'shape'} / タッチ設定モード: ${config.touchControls?.enabled ?? 'auto'} (${config.touchControls?.preset ?? 'standard'})`,
         `- ローカル上書き件数: 武器 ${editorCounts.weapons}件 / 敵ロール ${editorCounts.enemies}件 / カスタムマップ ${editorCounts.maps}件`
       );
     }
@@ -143,7 +162,8 @@ export const HandoffPromptPanel: React.FC<HandoffPromptPanelProps> = ({
     if (includeGasNote) {
       lines.push(
         '',
-        '■ 9. GAS（Code.gs）同期時の注意',
+        '■ 9. GAS（Code.gs）・単体配布時の注意',
+        '- 優先方針: スプレッドシート1枚に厳密制限するより「軽くて持ち運びやすい自分のゲームファイル（単体HTML等）」を最優先とし、大規模素材が必要になった場合のみGoogle Drive等の外部参照へ拡張する。',
         '- 仕様変更後は src/game/gasTemplate.ts のヘッダ・README_引き継ぎ（getRange の行数一致に注意）を更新し、gas/Code.gs を再生成して構文検証すること。',
         '- dist ビルド後、index メインチャンクに getEmbeddedGameHtml_ が混入していないこと（遅延import維持）を確認すること。'
       );

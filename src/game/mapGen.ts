@@ -1275,8 +1275,11 @@ export function generateWorldFromCustomMap(
 
   const customPhase = getStagePhaseKindForId(custom.stageId);
   for (const ent of custom.entities) {
-    if (customPhase === 'defense' && (ent.role === 'gun' || ent.homeLayer === 'air')) {
-      continue;
+    if (customPhase === 'defense') {
+      const stats = getEffectiveRoleStats(ent.role);
+      if (ent.role === 'gun' || ent.homeLayer === 'air' || stats.coneRange > 0) {
+        continue;
+      }
     }
     enemies.push(makeEnemy(ent.role, ent.homeLayer, ent.x, ent.y, ent.angle));
   }

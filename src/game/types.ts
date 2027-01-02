@@ -35,7 +35,8 @@ export type WeaponArchetypeId =
   | 'wire'
   | 'wire_orange'
   | 'hammer'
-  | 'laser';
+  | 'laser'
+  | 'magic_wings';
 
 export type WeaponIconType = WeaponArchetypeId;
 
@@ -243,6 +244,12 @@ export interface ScoreBreakdown {
   dialogueBonus?: number;
   dialoguesCollected?: number;
   dialogueTotal?: number;
+  residentsSpoken?: number;
+  residentsTotal?: number;
+  baseScore?: number;
+  missionBonusTotal?: number;
+  missionBonuses?: Array<{ label: string; points: number; highlight?: boolean }>;
+  hitCount?: number;
   npcKills?: number;
   npcKillPenalty?: number;
   achievedAt: string;
@@ -400,6 +407,8 @@ export interface MissionResult {
   score?: ScoreBreakdown;
   isNewBest?: boolean;
   maxHpBonusEarned?: number;
+  maxHpBonusFromDrop?: number;
+  maxHpBonusFromScore?: number;
   maxHpBonusDiscarded?: number;
 }
 
@@ -423,7 +432,7 @@ export interface SlashEffect {
   layer: PlayerLayer;
   life: number;
   maxLife: number;
-  kind?: 'slash' | 'sector' | 'laser' | 'blast' | 'wire';
+  kind?: 'slash' | 'sector' | 'laser' | 'blast' | 'wire' | 'shield_wave';
   width?: number;
   halfAngle?: number;
   followPlayer?: boolean;
@@ -562,6 +571,7 @@ export interface GameConfig {
   debugRevealStealth: boolean; // Test-only toggle (default false!)
   previewOperators?: boolean; // Creator-only preview before Stage 10 clear
   previewAllStages?: boolean; // Creator-only sequential lock bypass
+  visualStyle?: 'shape' | 'pixel'; // 'shape' (default triangle/dot) or 'pixel' (Famicom sprite overlay)
   touchControls?: TouchControlConfig;
 }
 
@@ -616,6 +626,10 @@ export interface HudSnapshot {
   maxStamina: number;
   isFlying: boolean;
   isDashing: boolean;
+  mpExhausted?: boolean;
+  staminaExhausted?: boolean;
+  onLowWallPerch?: boolean;
+  flightPhase?: 'ground' | 'takeoff' | 'airborne' | 'landing';
   bodyClass: BodyClass;
   totalWeight: number;
   weightLimit: number;

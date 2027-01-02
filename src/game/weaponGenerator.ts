@@ -13,6 +13,25 @@ import { computeWeapon30sDps } from './weaponStats';
 export const BASE_TIER0_DPS = 70;
 export const REFERENCE_WEAPON_WEIGHT = 8;
 
+export interface ShieldVariantSpec {
+  width: number;       // lateral push width (cells)
+  depth: number;       // forward push depth (cells; ~width/3 except forward-wide variant)
+  maxBashDist: number; // max forward bash distance at full charge (cells, <= 1.0)
+  note: string;
+}
+
+export const SHIELD_VARIANT_SPECS: ShieldVariantSpec[] = [
+  { width: 2.4, depth: 0.8, maxBashDist: 1.0, note: '横幅2.4・奥行0.8（約1/3）・突進最大1.0マス' },
+  { width: 2.0, depth: 0.65, maxBashDist: 0.8, note: '横幅2.0・奥行0.65（約1/3）・突進最大0.8マス・最短間隔' },
+  { width: 3.2, depth: 1.05, maxBashDist: 1.0, note: '横幅3.2・奥行1.05（約1/3）・突進最大1.0マス・最大横幅＆強ノックバック' },
+  { width: 1.7, depth: 1.55, maxBashDist: 1.0, note: '横幅1.7・奥行1.55（前方広め型）・突進最大1.0マス' },
+  { width: 2.8, depth: 0.95, maxBashDist: 0.95, note: '横幅2.8・奥行0.95（約1/3）・突進最大0.95マス・高反発' },
+];
+
+export function getShieldVariantSpec(variantIndex: number): ShieldVariantSpec {
+  return SHIELD_VARIANT_SPECS[Math.max(0, Math.min(SHIELD_VARIANT_SPECS.length - 1, variantIndex))] || SHIELD_VARIANT_SPECS[0];
+}
+
 export const TIER_DEFS = [
   { key: 'VeryEasy', label: 'VeryEasy', suffix: 'Mk-I', dmgMult: 1, rarity: 1, minMult: 1 },
   { key: 'Easy', label: 'Easy', suffix: 'Mk-II', dmgMult: 2, rarity: 2, minMult: 2 },
@@ -253,7 +272,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     category: 'melee',
     categoryLabel: '近接',
     defaultElement: 'black',
-    baseDamage: 48,
+    baseDamage: 96,
     range: 1.05,
     bulletSpeed: 0,
     fireCooldown: 0.1,
@@ -267,8 +286,8 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeDescription: '溜めで扇形斬撃の威力とリーチを拡大',
     mpCost: 0,
     weight: 4,
-    // Light sub (0.5x weight * 0.5x light-cut) * short-range (1.45x) => ~0.36x baseline
-    dpsRoleMult: 0.72,
+    // Melee 2x buff (0.72 -> 1.44)
+    dpsRoleMult: 1.44,
     allowedClasses: ['knight', 'thief'],
     isMelee: true,
     spreadCount: 1,
@@ -313,7 +332,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     category: 'melee',
     categoryLabel: '近接',
     defaultElement: 'black',
-    baseDamage: 115,
+    baseDamage: 230,
     range: 2.85,
     bulletSpeed: 0,
     fireCooldown: 0.3,
@@ -327,8 +346,8 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeDescription: '溜めで衝撃波範囲とノックバック・威力を大幅強化',
     mpCost: 0,
     weight: 8,
-    // Main weight 8 (1.0x) * short-range melee (1.30x)
-    dpsRoleMult: 1.30,
+    // Melee 2x buff (1.30 -> 2.60)
+    dpsRoleMult: 2.60,
     allowedClasses: ['knight', 'tank'],
     isMelee: true,
     spreadCount: 1,
@@ -342,7 +361,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     category: 'melee',
     categoryLabel: '近接',
     defaultElement: 'black',
-    baseDamage: 56,
+    baseDamage: 112,
     range: 3.15,
     bulletSpeed: 0,
     fireCooldown: 0.1,
@@ -356,8 +375,8 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeDescription: '溜めで貫通突き距離と威力を強化',
     mpCost: 0,
     weight: 7,
-    // Main weight 7 (0.875x) * short-mid melee (1.25x)
-    dpsRoleMult: 1.25,
+    // Melee 2x buff (1.25 -> 2.50)
+    dpsRoleMult: 2.50,
     allowedClasses: ['knight', 'tank'],
     isMelee: true,
     spreadCount: 1,
@@ -576,27 +595,27 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     category: 'melee',
     categoryLabel: '防御・近接',
     defaultElement: 'black',
-    baseDamage: 40,
-    range: 1.9,
+    baseDamage: 48,
+    range: 0.8,
     bulletSpeed: 0,
     fireCooldown: 0.1,
     reloadTime: 0,
     magSize: 0,
     maxUses: null,
-    aoeRadius: 0.8,
+    aoeRadius: 2.4,
     knockback: 18.0,
     chargeTime: 0.65,
     chargeEffect: 'slam_blast',
-    chargeDescription: '溜めで衝撃波バッシュ強化（前方弾を消去）',
+    chargeDescription: 'チャージ中(最長10秒): ヘイト最優先＆前方被ダメ65%軽減（3秒以上継続で再発動1秒待機） / 解放: 最大1マス前進バッシュ＆前方弾消去',
     mpCost: 0,
     weight: 8,
-    // Heavy defensive utility shield: low offense (0.30x)
-    dpsRoleMult: 0.30,
+    // Melee 2x buff (0.24 -> 0.48)
+    dpsRoleMult: 0.48,
     allowedClasses: ['tank'],
     isMelee: true,
     spreadCount: 1,
     spreadAngle: 0,
-    baseDesc: '敵弾を消しつつ強烈に弾き返すエネルギー盾。壁も削れる。',
+    baseDesc: 'ユニット密着の前方押し出し矩形で敵弾を消しつつ弾き返す重装盾（タンク専用）。',
   },
   {
     archetype: 'knife',
@@ -605,7 +624,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     category: 'melee',
     categoryLabel: '近接',
     defaultElement: 'black',
-    baseDamage: 34,
+    baseDamage: 68,
     range: 1.65,
     bulletSpeed: 0,
     fireCooldown: 0.2,
@@ -619,8 +638,8 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeDescription: '2マス前方へ高速突進（ノックバックなし・突進中は無敵・終了後は通常被弾）',
     mpCost: 0,
     weight: 2,
-    // Ultra-light (0.25x weight * 0.45x light-cut) * very short-range (1.65x) => ~0.19x baseline (~13 DPS)
-    dpsRoleMult: 0.74,
+    // Melee 2x buff (0.74 -> 1.48)
+    dpsRoleMult: 1.48,
     allowedClasses: ['thief'],
     isMelee: true,
     spreadCount: 1,
@@ -705,9 +724,9 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeEffect: 'none',
     chargeDescription: '溜めなし（追尾支援射撃機を射出）',
     mpCost: 0,
-    weight: 7,
-    // Main weight 7 (0.875x) * homing tracking penalty (0.40x) => ~0.35x baseline
-    dpsRoleMult: 0.40,
+    weight: 5.5,
+    // Keep effective DPS (~0.35x baseline) while capping all drone variants at weight <= 7
+    dpsRoleMult: 0.51,
     allowedClasses: ['knight', 'witch', 'thief'],
     isMelee: false,
     spreadCount: 2,
@@ -837,7 +856,7 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     category: 'melee',
     categoryLabel: '近接重撃',
     defaultElement: 'black',
-    baseDamage: 135,
+    baseDamage: 270,
     range: 2.45,
     bulletSpeed: 0,
     fireCooldown: 0.3,
@@ -851,8 +870,8 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     chargeDescription: '溜めで重力爆風範囲・威力・吹飛し力を倍増',
     mpCost: 0,
     weight: 10,
-    // Heavy (1.25x) * short-range melee (1.25x) * blast AoE (0.50x) => ~0.78x baseline
-    dpsRoleMult: 0.625,
+    // Melee 2x buff (0.625 -> 1.25)
+    dpsRoleMult: 1.25,
     allowedClasses: ['knight', 'tank'],
     isMelee: true,
     spreadCount: 1,
@@ -861,8 +880,8 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
   },
   {
     archetype: 'laser',
-    archetypeLabel: '魔法（レーザー）',
-    baseName: 'アストラル・プリズム',
+    archetypeLabel: '魔法（ホウキ）',
+    baseName: 'ホウキ・レイ',
     category: 'air',
     categoryLabel: '魔法(無属性)',
     defaultElement: 'blue',
@@ -876,18 +895,47 @@ const ARCHETYPE_BLUEPRINTS: ArchetypeBlueprint[] = [
     maxUses: null,
     aoeRadius: 0.9,
     knockback: 14.0,
-    chargeTime: 1.4,
+    chargeTime: 6.0,
     chargeEffect: 'magic_power_area',
-    chargeDescription: '溜め時間に応じて効果範囲と威力が大きく増幅（無属性・全層命中）',
+    chargeDescription: '溜め中は飛翔しながら充填（最大6秒・前後0.5秒ずつ地上判定）。解放で高威力の無属性貫通レーザー。',
     mpCost: 130,
     weight: 3.5,
-    // Witch MP magic: light (0.4375x) * all-layer AoE (0.45x) => balanced around MP=130 (5x increase!)
     dpsRoleMult: 1.15,
     allowedClasses: ['witch'],
     isMelee: false,
     spreadCount: 1,
     spreadAngle: 0,
-    baseDesc: '属性を持たない純粋ダメージ魔法レーザー。全層命中で壁も削れる（高MP消費・ウィッチ専用）。',
+    baseDesc: '属性を持たない貫通魔法レーザー。溜め中に飛翔し、解放で壁と全層の敵を貫く（ウィッチ専用）。',
+    unlockFirst: true,
+  },
+  {
+    archetype: 'magic_wings',
+    archetypeLabel: '魔法（ツバサ）',
+    baseName: 'ツバサ・プリズム',
+    category: 'air',
+    categoryLabel: '魔法(無属性)',
+    defaultElement: 'blue',
+    elementless: true,
+    baseDamage: 24,
+    range: 8.6,
+    bulletSpeed: HG_SPEED * 1.45,
+    fireCooldown: 0.45,
+    reloadTime: 1.4,
+    magSize: 1,
+    maxUses: null,
+    aoeRadius: 0.35,
+    knockback: 4.5,
+    chargeTime: 6.0,
+    chargeEffect: 'magic_power_area',
+    chargeDescription: '溜め中は飛翔しながら充填（最大6秒・前後0.5秒ずつ地上判定）。解放で追尾散弾レーザーを放つ。',
+    mpCost: 110,
+    weight: 3.5,
+    dpsRoleMult: 0.78,
+    allowedClasses: ['witch'],
+    isMelee: false,
+    spreadCount: 5,
+    spreadAngle: 0.72,
+    baseDesc: '威力を抑えた散弾型の追尾魔法レーザー。全層の敵を自動で追いかけ、溜め中は飛翔できる（ウィッチ専用）。',
     unlockFirst: true,
   },
 ];
@@ -905,7 +953,9 @@ export function generateWeaponCatalog(): WeaponDef[] {
     for (let vIdx = 0; vIdx < STANDARD_VARIANTS.length; vIdx++) {
       const v = STANDARD_VARIANTS[vIdx];
       // Base stats for this archetype + variant (fixed across all 6 difficulty tiers!)
-      const range = round2(bp.range * v.rangeMult);
+      const isShieldBp = bp.archetype === 'shield';
+      const shieldSpec = isShieldBp ? getShieldVariantSpec(vIdx) : null;
+      const range = shieldSpec ? shieldSpec.depth : round2(bp.range * v.rangeMult);
       const reloadTime = bp.reloadTime > 0 ? round2(bp.reloadTime * v.reloadMult * 0.5) : 0;
       const fireCooldown = Math.max(0.06, round2(bp.fireCooldown * v.fireCdMult));
       const magSize = bp.magSize > 0 ? Math.max(1, Math.round(bp.magSize * (v.magMult ?? 1))) : 0;
@@ -916,8 +966,11 @@ export function generateWeaponCatalog(): WeaponDef[] {
           ? 9000
           : Math.max(1, Math.round(bp.maxUses * (v.usesMult ?? 1)));
       const knockback = round1(bp.knockback * v.kbMult);
-      const aoeRadius = round2(Math.max(0, bp.aoeRadius > 0 || v.aoeAdd >= 0.4 ? bp.aoeRadius + v.aoeAdd : bp.aoeRadius));
-      const weight = Math.max(1.0, round1(bp.weight + v.weightAdd * (bp.weight / REFERENCE_WEAPON_WEIGHT)));
+      const aoeRadius = shieldSpec
+        ? shieldSpec.width
+        : round2(Math.max(0, bp.aoeRadius > 0 || v.aoeAdd >= 0.4 ? bp.aoeRadius + v.aoeAdd : bp.aoeRadius));
+      const rawWeight = Math.max(1.0, round1(bp.weight + v.weightAdd * (bp.weight / REFERENCE_WEAPON_WEIGHT)));
+      const weight = bp.archetype === 'drone' ? Math.min(7.0, rawWeight) : rawWeight;
       const bulletSpeed = bp.bulletSpeed > 0 ? round2(bp.bulletSpeed * (v.speedMult ?? 1)) : 0;
       const mpCost = bp.mpCost > 0 ? Math.max(1, Math.round(bp.mpCost * (v.mpMult ?? 1))) : 0;
       const chargeTime =
@@ -991,7 +1044,9 @@ export function generateWeaponCatalog(): WeaponDef[] {
           isMelee: bp.isMelee,
           spreadCount: bp.spreadCount,
           spreadAngle: bp.spreadAngle,
-          description: `${bp.baseDesc} [${v.label}] ${v.note}`,
+          description: shieldSpec
+            ? `${bp.baseDesc} [${v.label}] ${shieldSpec.note}`
+            : `${bp.baseDesc} [${v.label}] ${v.note}`,
           unlockedByDefault,
         });
       }
@@ -1068,7 +1123,7 @@ const ARMOR_CLASS_BLUEPRINTS: ArmorClassBlueprint[] = [
   {
     bodyClass: 'thief',
     baseName: 'シャドウクローク',
-    weightLimit: 10,
+    weightLimit: 12,
     baseHp: 12,
     canonicalFirstId: 'thief_vest',
     variants: [
